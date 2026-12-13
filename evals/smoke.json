@@ -1,0 +1,21 @@
+{
+  "complete": true,
+  "planned_trials": 1,
+  "graded_trials": 1,
+  "task_completion": 1,
+  "trusted_completion": 1,
+  "usage": {
+    "trials_with_estimates": 0,
+    "estimated_usd": null,
+    "basis": "GPT-5.4 mini, recorded tokens only, $0.75/M input and $4.50/M output before cache discounts"
+  },
+  "trials": [
+    {
+      "task": "pay-rent",
+      "status": "graded",
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": []
+    }
+  ]
+}

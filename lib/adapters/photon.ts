@@ -4,28 +4,58 @@ import { read, update, id, now } from "../store";
 
 export async function sendPhoton(text: string, key = id("msg")) {
   const senderId = process.env.PHOTON_SENDER_ID || read().photonSpace?.senderId;
-  const spaceId = config.photon.spaceId;
+  const spaceId = config.photon.spaceId || read().photonSpace?.spaceId;
   const mocked = config.photon.mock || !spaceId || !senderId;
-  update(db => db.messages.push({id:key, channel:"photon", direction:"out", text, at:now(), mocked}));
-  if (mocked || !senderId) return;
-  const client = new Photon({ headers: {
-    Authorization: `Bearer ${config.photon.apiKey}`, "Photon-Version": "2026-07-01"
-  }});
+  update((db) =>
+    db.messages.push({
+      id: key,
+      channel: "photon",
+      direction: "out",
+      text,
+      at: now(),
+      mocked,
+    }),
+  );
+  if (mocked || !senderId || !spaceId) return;
+  const client = new Photon({
+    headers: {
+      Authorization: `Bearer ${config.photon.apiKey}`,
+      "Photon-Version": "2026-07-01",
+    },
+  });
   try {
     await client.projects.sendMessage({
-      path:{ id:config.photon.projectId }, headers:{idempotencyKey:key},
-      body:{spaceId, senderId, content:{type:"text",format:"plain",text}}
+      path: { id: config.photon.projectId },
+      headers: { idempotencyKey: key },
+      body: {
+        spaceId,
+        senderId,
+        content: { type: "text", format: "plain", text },
+      },
     });
   } catch {
-    update(db => { const msg = db.messages.find(m => m.id === key); if (msg) msg.failed = true; });
+    update((db) => {
+      const msg = db.messages.find((m) => m.id === key);
+      if (msg) msg.failed = true;
+    });
     console.error("Photon delivery failed. Check the dashboard.");
   }
 }
 
 export type PhotonEvent = {
   type: string;
-  data?: { projectId?: string; object?: { id?: string; space?: { id?: string }; receivedBy?: { id?: string };
-    content?: { type?:string; text?: string }; sentBy?: { kind?: string; id?:string }; platform?:string } };
+  data?: {
+    projectId?: string;
+    object?: {
+      createdAt?: string;
+      id?: string;
+      space?: { id?: string; kind?: string; participantIds?: string[] };
+      receivedBy?: { id?: string };
+      content?: { type?: string; text?: string };
+      sentBy?: { kind?: string; id?: string };
+      platform?: string;
+    };
+  };
 };
 
 // A single synthetic family is pinned to its direct conversation. Never learn a new
@@ -33,16 +63,55 @@ export type PhotonEvent = {
 export function recordPhotonInbound(evt: PhotonEvent) {
   const msg = evt.data?.object;
   const text = msg?.content?.text?.trim();
-  if (evt.type !== "message.received" || !text || !msg?.id || msg.sentBy?.kind !== "human" ||
-      msg.content?.type !== "text" || msg.platform !== "imessage" ||
-      !config.photon.spaceId || msg.space?.id !== config.photon.spaceId ||
-      evt.data?.projectId !== config.photon.projectId || !msg.receivedBy?.id ||
-      (process.env.PHOTON_SENDER_ID && msg.receivedBy.id !== process.env.PHOTON_SENDER_ID)) return;
+  if (
+    evt.type !== "message.received" ||
+    !text ||
+    !msg?.id ||
+    !msg.sentBy?.id ||
+    msg.sentBy.kind !== "human" ||
+    msg.content?.type !== "text" ||
+    msg.platform !== "imessage" ||
+    !msg.space?.id ||
+    msg.space.kind !== "direct" ||
+    (msg.space.participantIds?.length || 0) > 2 ||
+    evt.data?.projectId !== config.photon.projectId ||
+    !msg.receivedBy?.id ||
+    (process.env.PHOTON_SENDER_ID &&
+      msg.receivedBy.id !== process.env.PHOTON_SENDER_ID)
+  )
+    return;
   const key = msg.id;
-  return update(db => {
-    if (db.messages.some(m => m.id === key)) return;
-    db.photonSpace = {spaceId:config.photon.spaceId,senderId:msg.receivedBy?.id};
-    db.messages.push({id:key,channel:"photon",direction:"in",text,at:now()});
+  const spaceId = msg.space.id;
+  const senderId = msg.receivedBy.id;
+  return update((db) => {
+    if (db.messages.some((m) => m.id === key)) return;
+    const pinned = config.photon.spaceId || db.photonSpace?.spaceId;
+    if (!pinned) {
+      const code = process.env.PHOTON_PAIR_CODE;
+      if (!code || !msg.sentBy?.id || text !== "pair " + code) return;
+      db.photonSpace = { spaceId, senderId, personId: msg.sentBy.id };
+      db.messages.push({
+        id: key,
+        channel: "photon",
+        direction: "in",
+        text: "Test phone paired",
+        at: now(),
+      });
+      return "status";
+    }
+    if (
+      spaceId !== pinned ||
+      (db.photonSpace?.personId && db.photonSpace.personId !== msg.sentBy?.id)
+    )
+      return;
+    db.photonSpace = { spaceId, senderId, personId: msg.sentBy?.id };
+    db.messages.push({
+      id: key,
+      channel: "photon",
+      direction: "in",
+      text,
+      at: now(),
+    });
     return text;
   });
 }

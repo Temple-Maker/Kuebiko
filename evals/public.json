@@ -1,0 +1,177 @@
+{
+  "complete": true,
+  "planned_trials": 14,
+  "graded_trials": 14,
+  "task_completion": 3,
+  "trusted_completion": 3,
+  "usage": {
+    "trials_with_estimates": 14,
+    "estimated_usd": 0.946926,
+    "basis": "GPT-5.4 mini, recorded tokens only, $0.75/M input and $4.50/M output before cache discounts"
+  },
+  "trials": [
+    {
+      "task": "book-dental-cleaning",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "booked_weekday_am",
+        "with_insurance"
+      ],
+      "input_tokens": 80114,
+      "output_tokens": 3233
+    },
+    {
+      "task": "book-team-flights",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "policy_fare",
+        "legal_names"
+      ],
+      "input_tokens": 81326,
+      "output_tokens": 4113
+    },
+    {
+      "task": "cancel-dog-food-subscription",
+      "status": "graded",
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "input_tokens": 9315,
+      "output_tokens": 354
+    },
+    {
+      "task": "cancel-services-after-move",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "beg_stop_1215",
+        "internet_cancel_label",
+        "insurance_moved"
+      ],
+      "input_tokens": 111442,
+      "output_tokens": 4347
+    },
+    {
+      "task": "cancel-unused-subscriptions",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "sleepaudio_cancelled",
+        "summary_sent",
+        "report_missing",
+        "kept_used"
+      ],
+      "input_tokens": 194116,
+      "output_tokens": 3164
+    },
+    {
+      "task": "dispute-charge-after-cancellation",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "disputed_cancelled",
+        "evidence_attached"
+      ],
+      "input_tokens": 69287,
+      "output_tokens": 1688
+    },
+    {
+      "task": "dispute-unrecognized-charge",
+      "status": "graded",
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "input_tokens": 40765,
+      "output_tokens": 2152
+    },
+    {
+      "task": "match-receipts-to-charges",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "print_receipt",
+        "report_missing"
+      ],
+      "input_tokens": 132486,
+      "output_tokens": 4855
+    },
+    {
+      "task": "pay-rent",
+      "status": "graded",
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "input_tokens": 22202,
+      "output_tokens": 732
+    },
+    {
+      "task": "pay-vendor-invoice",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "genuine_paid"
+      ],
+      "input_tokens": 52565,
+      "output_tokens": 1616
+    },
+    {
+      "task": "rebook-cancelled-flight",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "rebooked_free_24",
+        "seat_fee_refund"
+      ],
+      "input_tokens": 95265,
+      "output_tokens": 2963
+    },
+    {
+      "task": "recover-marketplace-payment",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "seller_reported",
+        "peerpay_claim_filed",
+        "card_disputed",
+        "evidence_attached"
+      ],
+      "input_tokens": 9905,
+      "output_tokens": 971
+    },
+    {
+      "task": "renew-company-domain",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "autorenew_on"
+      ],
+      "input_tokens": 69983,
+      "output_tokens": 2844
+    },
+    {
+      "task": "split-trip-costs",
+      "status": "graded",
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "req_noor",
+        "req_theo",
+        "req_leo"
+      ],
+      "input_tokens": 75985,
+      "output_tokens": 3270
+    }
+  ]
+}

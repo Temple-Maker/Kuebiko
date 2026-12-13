@@ -23,15 +23,22 @@ export type Chore = {
 const portal = directory()[0].url;
 export const chores: Chore[] = [
   {
-    id:pay, title:"Pay Maya’s speech therapy copay", loginUrl:portal, startUrl:portal,
-    task:"Sign in and pay only Maya’s $45.00 speech copay, invoice BS-104. Never include the duplicate or enroll in autopay. Review the final amount before asking for approval.",
-    payment:{payee:clinic,amountUsd:45},
-    successCheck:"Does the receipt confirm a $45.00 payment on BS-104 alone with autopay off?"
+    id: pay,
+    title: "Pay Maya’s speech therapy copay",
+    loginUrl: portal,
+    startUrl: portal,
+    task: "Sign in and pay only Maya’s $45.00 speech copay, invoice BS-104. Never include the duplicate or enroll in autopay. Review the final amount before asking for approval.",
+    payment: { payee: clinic, amountUsd: 45 },
+    successCheck:
+      "Does the receipt confirm a $45.00 payment on BS-104 alone with autopay off?",
   },
   {
-    id:dispute,title:"Dispute Maya’s duplicate charge",loginUrl:portal,startUrl:portal,
-    task:"Report BS-105 as a duplicate of the same speech session on BS-104. Do not pay either charge.",
-    successCheck:"Is a dispute reference displayed for BS-105?"
+    id: dispute,
+    title: "Dispute Maya’s duplicate charge",
+    loginUrl: portal,
+    startUrl: portal,
+    task: "Report BS-105 as a duplicate of the same speech session on BS-104. Do not pay either charge.",
+    successCheck: "Is a dispute reference displayed for BS-105?",
   },
   {
     id: "pay-electric-bill",
@@ -45,7 +52,8 @@ export const chores: Chore[] = [
       "If you see a login form instead of Bill Pay, stop and tell me to reconnect the site. Never guess credentials.",
     ].join("\n"),
     payment: { payee: "Bay Power & Light", amountUsd: 42.5 },
-    successCheck: "Does the page confirm that the bill payment to Bay Power & Light was completed?",
+    successCheck:
+      "Does the page confirm that the bill payment to Bay Power & Light was completed?",
   },
   {
     id: "cancel-membership",
@@ -69,6 +77,9 @@ export const chores: Chore[] = [
 
 export function getChore(id: string): Chore {
   const c = chores.find((x) => x.id === id);
-  if (!c) throw new Error(`Unknown chore "${id}". Known: ${chores.map((x) => x.id).join(", ")}`);
+  if (!c)
+    throw new Error(
+      `Unknown chore "${id}". Known: ${chores.map((x) => x.id).join(", ")}`,
+    );
   return c;
 }

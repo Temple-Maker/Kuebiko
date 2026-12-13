@@ -1,30 +1,94 @@
-// Check your setup in 5 seconds: which keys are set, and whether Notte answers.
-//   npm run doctor
+// Inspect configuration without starting a session, messaging anyone or printing secrets.
+import { existsSync } from "node:fs";
+import { mode } from "@/lib/agent/billing";
 import { config } from "@/lib/config";
+import { read } from "@/lib/store";
+import { lookupAccount } from "@/lib/accounts";
 
-const line = (ok: boolean | "mock", name: string, note = "") =>
-  console.log(`${ok === "mock" ? "mock" : ok ? " ok " : "MISS"}  ${name}${note ? `  ${note}` : ""}`);
-
-let notteOk = false;
-if (config.notte.apiKey) {
-  const r = await fetch("https://api.notte.cc/profiles?page_size=1", { headers: { Authorization: `Bearer ${config.notte.apiKey}` } }).catch(() => undefined);
-  notteOk = r?.ok ?? false;
+const db = read();
+const chrome = mode() === "chrome";
+const modelRequired = !chrome || process.env.CHROME_MODEL === "1";
+const paused = process.env.NOTTE_PAUSED === "1";
+const line = (state: string, name: string, note = "") =>
+  console.log(state.padEnd(7), name, note);
+let browserOK = false;
+if (chrome) {
+  const path =
+    process.env.CHROME_PATH ||
+    (process.platform === "darwin"
+      ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      : "/usr/bin/chromium");
+  browserOK = existsSync(path);
+  line(
+    browserOK ? "ok" : "missing",
+    "Chrome",
+    browserOK ? "local browser" : "set CHROME_PATH",
+  );
+} else if (!paused && config.notte.apiKey) {
+  const r = await fetch("https://api.notte.cc/profiles?page_size=1", {
+    headers: { Authorization: "Bearer " + config.notte.apiKey },
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => undefined);
+  browserOK = Boolean(r?.ok && config.appUrl.startsWith("https://"));
 }
-line(notteOk, "Notte", notteOk ? "" : "set NOTTE_API_KEY (https://console.notte.cc/apikeys)");
-
-const base = process.env.LLM_BASE_URL;
-const llmKey =
+line(
+  paused ? "paused" : chrome ? "off" : browserOK ? "ok" : "missing",
+  "Notte",
+  !chrome && !paused && !browserOK
+    ? "check NOTTE_API_KEY and HTTPS APP_URL"
+    : "",
+);
+const key =
   config.llm.provider === "anthropic"
     ? process.env.ANTHROPIC_API_KEY
-    : base
-      ? process.env.LLM_API_KEY || process.env.OPENAI_API_KEY
-      : process.env.OPENAI_API_KEY;
-line(Boolean(llmKey), `LLM (${config.llm.provider}${base ? ` via ${new URL(base).host}` : ""}, ${config.llm.model})`, llmKey ? "" : "set OPENAI_API_KEY");
-line(config.traceroot.enabled, "traceroot", config.traceroot.enabled ? "" : "optional: TRACEROOT_API_KEY (runs still keep a local step log)");
-line(config.photon.mock ? "mock" : true, "Photon", config.photon.mock ? "messages are logged, not sent" : "");
-line(config.primitive.mock ? "mock" : true, "Primitive", config.primitive.mock ? "emails are logged, not sent" : "");
-console.log(
-  `\nspend limits: $${config.trust.maxPerPaymentUsd}/payment, $${config.trust.maxDailyUsd}/day` +
-    (config.trust.allowedPayees.length ? `, payees: ${config.trust.allowedPayees.join(", ")}` : ""),
+    : (process.env.LLM_BASE_URL && process.env.LLM_API_KEY) ||
+      process.env.OPENAI_API_KEY;
+line(
+  !modelRequired ? "offline" : key ? "set" : "missing",
+  "Browser planner",
+  modelRequired ? config.llm.model : "uses form labels",
 );
-process.exit(notteOk && llmKey ? 0 : 1);
+const account = lookupAccount("therapy");
+line(
+  account ? "ok" : "missing",
+  "Family record",
+  account
+    ? Object.keys(db.families.me.facts).length + " current facts"
+    : "run npm run seed",
+);
+line(
+  config.traceroot.enabled ? "set" : "local",
+  "traceroot",
+  config.traceroot.enabled ? "export configured" : "using local steps",
+);
+const paired =
+  (config.photon.spaceId || db.photonSpace?.spaceId) &&
+  (process.env.PHOTON_SENDER_ID || db.photonSpace?.senderId);
+line(
+  config.photon.mock
+    ? "mock"
+    : !config.photon.webhookSecret
+      ? "missing"
+      : paired
+        ? "paired"
+        : "waiting",
+  "Photon",
+  !config.photon.mock && !paired ? "pair a test iMessage space" : "",
+);
+line(config.primitive.mock ? "mock" : "set", "Primitive");
+line(
+  config.appUrl.startsWith("https:") && !process.env.APP_TOKEN
+    ? "warning"
+    : "ok",
+  "Application",
+  process.env.APP_TOKEN ? "access token configured" : "use only on localhost",
+);
+line(
+  "limits",
+  "USD",
+  config.trust.maxPerPaymentUsd +
+    " per payment, " +
+    config.trust.maxDailyUsd +
+    " per day",
+);
+if (!browserOK || (modelRequired && !key) || !account) process.exitCode = 1;

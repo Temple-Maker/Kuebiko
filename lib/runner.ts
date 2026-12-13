@@ -5,28 +5,56 @@ import { therapy } from "./accounts";
 import { now, update, type Run } from "./store";
 import { notify } from "./adapters/notify";
 
-export async function startRunInBackground(choreId:string,userId="me",request?:string):Promise<Run>{
-  if(!therapy(choreId)) {
-    if(choreId!=="pay-electric-bill") throw Error("Unknown chore");
-    return new Promise((resolve,reject)=>{runChore(choreId,{userId,onStart:resolve}).catch(reject);});
+export async function startRunInBackground(
+  choreId: string,
+  userId = "me",
+  request?: string,
+): Promise<Run> {
+  if (!therapy(choreId)) {
+    if (choreId !== "pay-electric-bill") throw Error("Unknown chore");
+    return new Promise((resolve, reject) => {
+      runChore(choreId, { userId, onStart: resolve }).catch(reject);
+    });
   }
-  const run=reserve(choreId,{userId,request});
-  const isolated=process.env.USE_SMOL==="1" || (mode()==="notte" && process.env.USE_SMOL!=="0");
-  const cmd=isolated?"./smol/run.sh":process.execPath;
-  const args=isolated?[choreId]:["--import","tsx","scripts/chore.ts",choreId];
-  const proc=spawn(cmd,args,{stdio:"ignore",env:{...process.env,KUEBIKO_RUN_ID:run.id}});
-  function fail(){
-    const message="I couldn’t finish the browser run. Check the worker and try again.";
-    const changed=update(db=>{
-      const item=db.runs.find(r=>r.id===run.id);
-      if(item&&!item.endedAt) {
-        Object.assign(item,{status:"failed",endedAt:now(),error:message,ticket:undefined});
+  const run = reserve(choreId, { userId, request });
+  const isolated =
+    process.env.USE_SMOL === "1" ||
+    (mode() === "notte" && process.env.USE_SMOL !== "0");
+  const cmd = isolated ? "./smol/run.sh" : process.execPath;
+  const args = isolated
+    ? [choreId]
+    : ["--import", "tsx", "scripts/chore.ts", choreId];
+  const proc = spawn(cmd, args, {
+    stdio: "ignore",
+    env: { ...process.env, KUEBIKO_RUN_ID: run.id },
+  });
+  function fail() {
+    let message =
+      "The browser worker stopped. Check the portal before trying again.";
+    const changed = update((db) => {
+      const item = db.runs.find((r) => r.id === run.id);
+      if (item && !item.endedAt) {
+        if (item.receipt)
+          message =
+            "The portal recorded " +
+            item.receipt.ref +
+            ". Please check it before trying again.";
+        for (const a of db.approvals)
+          if (a.runId === item.id && !a.used) a.status = "expired";
+        Object.assign(item, {
+          status: "failed",
+          endedAt: now(),
+          error: message,
+          ticket: undefined,
+        });
         return true;
       }
     });
-    if(changed) void notify(message);
+    if (changed) void notify(message);
   }
-  proc.once("error",fail);
-  proc.once("exit",code=>{if(code!==0) fail();});
+  proc.once("error", fail);
+  proc.once("exit", (code) => {
+    if (code !== 0) fail();
+  });
   return run;
 }

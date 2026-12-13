@@ -18,7 +18,9 @@
     "connect": "tsx --env-file-if-exists=.env scripts/connect.ts",
     "eval": "tsx --env-file-if-exists=.env scripts/eval.ts",
     "smol": "./smol/run.sh",
-    "seed": "tsx --env-file-if-exists=.env scripts/seed.ts"
+    "seed": "tsx --env-file-if-exists=.env scripts/seed.ts",
+    "photon": "tsx --env-file-if-exists=.env scripts/photon-hook.ts",
+    "smoke:chat": "tsx --env-file-if-exists=.env scripts/smoke-chat.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.120",

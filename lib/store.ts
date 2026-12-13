@@ -6,18 +6,47 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { config } from "./config";
 
-export type User = { id: string; name: string; profileId?: string; billingVault?: {origin:string; id:string} };
-export type Site = { id: string; userId: string; name: string; loginUrl: string; connectedAt?: string };
-export type Step = { at: string; tool: string; input: unknown; output: unknown; blocked?: boolean };
+export type User = {
+  id: string;
+  name: string;
+  profileId?: string;
+  billingVault?: { origin: string; id: string };
+};
+export type Site = {
+  id: string;
+  userId: string;
+  name: string;
+  loginUrl: string;
+  connectedAt?: string;
+};
+export type Step = {
+  at: string;
+  tool: string;
+  input: unknown;
+  output: unknown;
+  blocked?: boolean;
+};
 export type Run = {
   id: string;
   userId: string;
   choreId: string;
   status: "running" | "waiting_approval" | "succeeded" | "failed";
-  mode?: "notte"|"chrome";
+  modelUsed?: boolean;
+  inputTokens?: number;
+  outputTokens?: number;
+  modelUsd?: number;
+  mode?: "notte" | "chrome";
   trap?: string;
   ticket?: string;
-  receipt?: {ref:string; invoice:string; amount:number; autopay:boolean; at:string};
+  scenario?: number;
+  viewKey?: string;
+  receipt?: {
+    ref: string;
+    invoice: string;
+    amount: number;
+    autopay: boolean;
+    at: string;
+  };
   sessionId?: string;
   viewerUrl?: string;
   traceId?: string;
@@ -38,16 +67,31 @@ export type Approval = {
   decidedBy?: string;
   createdAt: string;
   decidedAt?: string;
-  expiresAt:string;
-  usedAt?:string;
+  expiresAt: string;
+  usedAt?: string;
   used?: boolean;
 };
-export type Lesson = { choreId: string; text: string; fromRunId: string; at: string };
+export type Lesson = {
+  choreId: string;
+  text: string;
+  fromRunId: string;
+  at: string;
+};
 /** Every message in or out of Photon / Primitive (or their mocks), so the UI can show the conversation. */
-export type Message = { id: string; channel: "photon" | "email" | "console"; direction: "in" | "out"; text: string; from?: string; at: string; mocked?: boolean; failed?: boolean };
+export type Message = {
+  id: string;
+  channel: "photon" | "email" | "console";
+  direction: "in" | "out";
+  text: string;
+  from?: string;
+  at: string;
+  mocked?: boolean;
+  failed?: boolean;
+};
 export type DB = {
-  families:Record<string,Family>;
-  deliveries:string[];
+  scenarios: Record<string, number>;
+  families: Record<string, Family>;
+  deliveries: string[];
   users: User[];
   sites: Site[];
   runs: Run[];
@@ -55,10 +99,20 @@ export type DB = {
   lessons: Lesson[];
   messages: Message[];
   /** Where to send Photon updates. Captured from the first inbound message. */
-  photonSpace?: { spaceId: string; senderId?: string };
+  photonSpace?: { spaceId: string; senderId?: string; personId?: string };
 };
 
-const empty = (): DB => ({ families:{},deliveries:[],users: [], sites: [], runs: [], approvals: [], lessons: [], messages: [] });
+const empty = (): DB => ({
+  scenarios: {},
+  families: {},
+  deliveries: [],
+  users: [],
+  sites: [],
+  runs: [],
+  approvals: [],
+  lessons: [],
+  messages: [],
+});
 const file = () => path.resolve(config.dataDir, "db.json");
 
 export function read(): DB {
@@ -72,28 +126,37 @@ export function read(): DB {
 
 /** Read-modify-write. Atomic rename so a crash never leaves half a file. */
 export function update<T>(fn: (db: DB) => T): T {
-  fs.mkdirSync(path.dirname(file()), { recursive:true });
+  fs.mkdirSync(path.dirname(file()), { recursive: true });
   // mkdir is atomic across the host and the guest. Never reset a corrupt ledger.
-  const lock = file()+".lock";
-  const until = Date.now()+5000;
+  const lock = file() + ".lock";
+  const until = Date.now() + 5000;
   while (true) {
-    try { fs.mkdirSync(lock); break; }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now()>until) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "EEXIST" ||
+        Date.now() > until
+      )
+        throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
   try {
     const db = read();
     const out = fn(db);
-    const tmp = file()+"."+crypto.randomUUID()+".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(db), {mode:0o600});
+    const tmp = file() + "." + crypto.randomUUID() + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(db), { mode: 0o600 });
     fs.renameSync(tmp, file());
     return out;
-  } finally { fs.rmdirSync(lock); }
+  } finally {
+    fs.rmdirSync(lock);
+  }
 }
 
-export const id = (prefix: string) => `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
+export const id = (prefix: string) =>
+  `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
 export const now = () => new Date().toISOString();
 
 export function getOrCreateUser(userId = "me"): User {

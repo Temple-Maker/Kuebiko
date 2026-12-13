@@ -6,7 +6,10 @@ import { getOrCreateUser, update } from "./store";
 
 let client: NotteClient | undefined;
 export function notte(): NotteClient {
-  if (!config.notte.apiKey) throw new Error("Set NOTTE_API_KEY (https://console.notte.cc/apikeys).");
+  if (process.env.NOTTE_PAUSED === "1")
+    throw Error("Notte sessions are paused.");
+  if (!config.notte.apiKey)
+    throw new Error("Set NOTTE_API_KEY (https://console.notte.cc/apikeys).");
   return (client ??= new NotteClient({ apiKey: config.notte.apiKey }));
 }
 
@@ -16,7 +19,8 @@ export function embedUrl(viewerUrl: string): string {
 }
 
 /** CSS aspect-ratio for the iframe. Must match the session viewport or the stream letterboxes. */
-export const viewerAspectRatio = () => `${config.notte.viewport.width} / ${config.notte.viewport.height}`;
+export const viewerAspectRatio = () =>
+  `${config.notte.viewport.width} / ${config.notte.viewport.height}`;
 
 /**
  * One Notte profile per user. Profile names are not unique, so we store and reuse the id.
@@ -32,9 +36,17 @@ export async function ensureProfile(userId = "me"): Promise<string> {
       // Deleted on the Notte side: fall through and create a new one.
     }
   }
-  const profile = await notte().profiles.create({ name: `hackathon-${userId}` });
+  const profile = await notte().profiles.create({
+    name: `hackathon-${userId}`,
+  });
   const proxies = config.notte.proxyCountry
-    ? [{ type: "notte" as const, country: config.notte.proxyCountry as never, ...(config.notte.proxyCity ? { city: config.notte.proxyCity } : {}) }]
+    ? [
+        {
+          type: "notte" as const,
+          country: config.notte.proxyCountry as never,
+          ...(config.notte.proxyCity ? { city: config.notte.proxyCity } : {}),
+        },
+      ]
     : undefined;
   await notte().profiles.sessionConfigSet(profile.profile_id, {
     viewport_width: config.notte.viewport.width,

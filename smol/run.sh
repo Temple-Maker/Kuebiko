@@ -15,13 +15,26 @@ shared="${DATA_DIR:-$PWD/.data}"
 mkdir -p "$shared"
 shared=$(cd "$shared" && pwd)
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+cleanup() {
+  if [[ -n "$bridge" ]]; then kill "$bridge" 2>/dev/null || true; fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
 cp -R lib scripts package.json package-lock.json tsconfig.json "$stage/"
 hosts=(registry.npmjs.org api.notte.cc)
 args=()
 if [[ -n "$NOTTE_API_KEY" && "$chore" != pay-electric-bill && "$BROWSER_MODE" != chrome ]]; then
   bash smol/notte.sh "$stage"
   args+=(-e NOTTE_BIN=/app/notte)
+fi
+if [[ "$chore" != pay-electric-bill && ( -z "$NOTTE_API_KEY" || "$BROWSER_MODE" == chrome ) ]]; then
+  if [[ -z "$KUEBIKO_RUN_ID" ]]; then
+    KUEBIKO_RUN_ID=$(node --import tsx --input-type=module -e 'import {reserve} from "./lib/agent/billing.ts";console.log(reserve(process.argv[1],{}).id)' "$chore")
+    export KUEBIKO_RUN_ID
+  fi
+  node --import tsx scripts/chrome-bridge.ts &
+  bridge=$!
+  args+=(-e CHROME_BRIDGE=1)
 fi
 host_of() { node -e 'console.log(new URL(process.argv[1]).hostname)' "$1"; }
 bind_key() {
@@ -30,13 +43,13 @@ bind_key() {
     args+=(--credential "${1%_API_KEY}=$1@$2")
   fi
 }
-bind_key NOTTE_API_KEY api.notte.cc
+if [[ "$NOTTE_PAUSED" != 1 ]]; then bind_key NOTTE_API_KEY api.notte.cc; fi
 bind_key OPENAI_API_KEY api.openai.com
 bind_key ANTHROPIC_API_KEY api.anthropic.com
 if [[ -n "$LLM_BASE_URL" ]]; then bind_key LLM_API_KEY "$(host_of "$LLM_BASE_URL")"; fi
 bind_key TRACEROOT_API_KEY "$(host_of "${TRACEROOT_HOST_URL:-https://app.traceroot.ai}")"
 bind_key PHOTON_API_KEY api.photon.codes
-for v in BROWSER_MODE LLM_PROVIDER LLM_MODEL LLM_BASE_URL MAX_PER_PAYMENT_USD MAX_DAILY_USD ALLOWED_PAYEES APPROVAL_TIMEOUT_SEC \
+for v in NOTTE_API_URL NOTTE_REQUEST_ORIGIN NOTTE_PAUSED CHROME_MODEL BROWSER_MODE LLM_PROVIDER LLM_MODEL LLM_BASE_URL MAX_PER_PAYMENT_USD MAX_DAILY_USD ALLOWED_PAYEES APPROVAL_TIMEOUT_SEC \
          APP_URL TRACEROOT_HOST_URL TRACEROOT_PROJECT_ID PHOTON_PROJECT_ID PHOTON_SPACE_ID PHOTON_SENDER_ID PHOTON_MOCK \
          NOTTE_VIEWPORT_WIDTH NOTTE_VIEWPORT_HEIGHT NOTTE_PROXY_COUNTRY NOTTE_PROXY_CITY KUEBIKO_RUN_ID; do
   if [[ -n "${!v}" ]]; then args+=(-e "$v=${!v}"); fi
