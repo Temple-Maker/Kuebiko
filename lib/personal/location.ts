@@ -9,7 +9,7 @@ const lifetime = 60 * 60_000;
 const logKey = randomBytes(32);
 const forget = /^(?:please\s+)?(?:(?:forget|delete|clear|remove) (?:my |the )?(?:(?:current|shared|saved) )?(?:location|pin)|stop (?:sharing|using|remembering) my location)(?: please)?[.!]?$/i;
 const self = /^(?:(?:here(?:['’]s| is) |this is |use |sharing )?my (?:current )?(?:location|coordinates|pin)(?: is| are)?|i(?:['’]m| am) (?:currently )?(?:here|at))(?:\s*[:=–—]\s*|\s+-\s+|\s+)([\s\S]+)$/i;
-const guidance = "Send “My location:” followed by latitude, longitude or a full Apple or Google Maps link with coordinates. I can’t open short links or track a live location.";
+const guidance = "Please share a full Apple or Google Maps link with coordinates and let me know it’s your location in the same message. I can’t open short links or track a live location.";
 
 // Detection is intentionally broader than consent. Even an unsupported,
 // forwarded or malformed pin must stay out of ordinary chat and model inputs.
@@ -114,7 +114,7 @@ export function handleLocationText(text: string, ctx: Context): string | undefin
   // Keep a timestamp after clearing so a delayed older message can't restore it.
   expiry = setTimeout(() => { latest = undefined; }, sent + lifetime - Date.now()).unref();
   return area
-    ? "I’ll use your approximate area for nearby requests for up to an hour. Say “forget my location” to clear it sooner."
+    ? "I’ll use your approximate area for nearby requests for up to an hour. You can ask me to forget it anytime."
     : "I’ve cleared your shared location.";
 }
 

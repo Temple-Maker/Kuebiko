@@ -10,6 +10,11 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,180}$/);
 const time = z.iso.datetime({ offset: true });
 const target = z.strictObject({
   parent: id,
+  retired: z.array(id).max(8).optional(),
+  expectedSuffix: z
+    .string()
+    .regex(/^01[0-9]{2}$/)
+    .optional(),
   owner: z.string().regex(/^[a-f0-9]{64}$/),
   createdAt: z.int().nonnegative(),
   expiresAt: z.int().positive(),
@@ -128,6 +133,8 @@ export async function consumeRehearsal(
   }
   try {
     const stored = JSON.parse(raw);
+    if (Array.isArray(stored?.retired) && stored.retired.includes(parent))
+      return true;
     if (stored?.parent !== parent) return false;
     const t = target.safeParse(stored).data;
     const data = envelope.safeParse(payload).data?.data;
@@ -141,6 +148,7 @@ export async function consumeRehearsal(
       )?.[1];
     if (
       !suffix ||
+      (t.expectedSuffix && t.expectedSuffix !== suffix) ||
       fs.existsSync(path.join(dir, "claim.json")) ||
       fs.existsSync(path.join(dir, "outcome.json"))
     )

@@ -28,6 +28,12 @@ Florence uses [Beta 2.0](https://photon.codes/docs/beta/get-started/introduction
 
 Photon recommends [Stable 1.0 (Spectrum)](https://photon.codes/docs/spectrum-ts/introduction) for production. It covers iMessage, Telegram, WhatsApp Business, terminal and SIP calls. Photon lists [tapbacks, polls and effects](https://photon.codes/docs/spectrum-ts/providers/imessage/messaging-features) as Stable-only iMessage features.
 
+## When Messages shows Read
+
+Florence requests a [read receipt](https://photon.codes/docs/beta/messaging/imessage) as soon as she accepts a fresh signed text, shared pin, voice note or document from the paired conversation. This signals that she received it. Any approval, submission or confirmation has its own evidence.
+
+Photon marks the conversation as read, so a message arriving at the same time may also be covered. A receipt request can time out or be accepted without appearing on the phone. The host waits up to 1.5 seconds, makes no retry, and continues with the answer even on failure. Set `KUEBIKO_READ_RECEIPTS=0` to disable it.
+
 ## A first test without a purchase
 
 1. Build and test Telegram routing locally with a signed fixture. Pin the bot, person and private chat independently. Preserve the iMessage approval boundary.

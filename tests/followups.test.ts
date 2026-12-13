@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { root, save } from "@/lib/autonomy/state";
+import { consentQuestion, type CallbackOffer } from "@/lib/autonomy/consent";
+import { root, save, type Progress } from "@/lib/autonomy/state";
 import { config } from "@/lib/config";
 import { handleMailText } from "@/lib/mailbox";
 import { changeMailbox, mailbox } from "@/lib/mailbox/state";
@@ -11,7 +12,7 @@ import { reservationSlot } from "@/lib/personal/confirmed";
 import { handleContactText } from "@/lib/personal/contacts";
 import { proactiveCandidates as candidates } from "@/lib/personal/followups";
 import { dispatchDueNudges } from "@/lib/personal/proactive";
-import { handleTaskText } from "@/lib/personal/tasks";
+import { handleTaskText, pairing } from "@/lib/personal/tasks";
 import { read, update, type Message } from "@/lib/store";
 
 const now = Date.parse("2026-12-13T18:00:00Z");
@@ -242,7 +243,11 @@ it.each(["yes", "👍"])(
       [request, preview, { ...approval, photonOrigin: undefined }],
       [request, preview, { ...approval, reactionTo: "different" }],
       [request, preview, { ...approval, privateKind: "media" }],
-      [request, preview, { ...approval, privateKind: "reaction", reactionTo: undefined }],
+      [
+        request,
+        preview,
+        { ...approval, privateKind: "reaction", reactionTo: undefined },
+      ],
       [
         request,
         preview,
@@ -306,6 +311,369 @@ it("discards invalid manual receipts and independently times a single callback c
   expect(candidates()).toEqual([]);
   save(config.dataDir, "clinic-callback.json", callback);
   vi.setSystemTime(now + 48 * hour);
+  expect(candidates()).toEqual([]);
+});
+
+function approvedCallback(
+  source: "text" | "webhook" | "poll" = "text",
+  outcome: "failed" | "uncertain" = "failed",
+) {
+  const host = "private.example.org";
+  const url = "https://" + host + "/appointments";
+  vi.stubEnv("KUEBIKO_SITES", JSON.stringify({ Office: url }));
+  vi.stubEnv("KUEBIKO_RICH_MESSAGES", "1");
+  const meta = { id: "web_012345abcdef", by: "photon", started: now - 20_000 };
+  const dir = path.join(root(), meta.id);
+  const status: Progress = {
+    at: now,
+    host,
+    status: outcome,
+    events: 7,
+    detail:
+      outcome === "failed"
+        ? "The site showed a submission error. Please check the form for details."
+        : "I couldn’t verify whether the office received it. I won’t send a second request.",
+  };
+  vi.setSystemTime(now - 2 * minute);
+  inbound("Please request a callback from the office.");
+  vi.setSystemTime(now - minute);
+  const prompt = consentQuestion(host);
+  const providerId = randomUUID();
+  const offer: CallbackOffer = {
+    id: randomUUID(),
+    url,
+    digest: digest("private form"),
+    contactHash: digest("private contact"),
+    promptHash: digest(prompt),
+    owner: pairing(read()),
+    expiresAt: Date.now() + 30 * minute,
+  };
+  outbound(prompt, {
+    id: "web_fedcba987654-" + Date.now(),
+    providerId,
+    callbackOffer: offer,
+  });
+  vi.setSystemTime(meta.started - 1);
+  const approval =
+    source === "text"
+      ? inbound("yes")
+      : inbound("👍", {
+          privateKind: "reaction",
+          reactionTo: providerId,
+          reactionSource: source,
+        });
+  update((db) => {
+    const accepted = db.messages[1].callbackOffer!;
+    accepted.closedAt = Date.now();
+    accepted.approvedBy = approval.photonId;
+  });
+  vi.setSystemTime(meta.started);
+  save(root(), "current.json", meta);
+  save(dir, "status.json", status);
+  outbound(
+    "I’m opening " + host + ". I’ll report back here.",
+    source === "text"
+      ? { replyTo: approval.photonId }
+      : { id: "like-" + digest(providerId), privateKind: "reaction" },
+  );
+  const proofs = [
+    path.join(root(), "consent-" + offer.id),
+    path.join(dir, "claimed"),
+    path.join(dir, "notice-" + status.at),
+  ];
+  for (const file of proofs)
+    fs.writeFileSync(file, "", { mode: 0o600, flag: "wx" });
+  vi.setSystemTime(status.at);
+  outbound(status.detail, { id: meta.id + "-" + status.at });
+  return { dir, meta, status, proofs };
+}
+
+it.each([
+  ["text", "failed"],
+  ["webhook", "uncertain"],
+  ["poll", "failed"],
+] as const)(
+  "times a single read-only callback check for %s approval and %s outcome",
+  (source, outcome) => {
+    const { dir, proofs } = approvedCallback(source, outcome);
+    const before = read();
+    const [check] = candidates();
+    expect(check).toMatchObject({
+      due: now + 4 * hour,
+      expires: now + 48 * hour,
+    });
+    vi.setSystemTime(now + 4 * hour);
+    expect(one(/callback/i)).toEqual(check);
+    vi.setSystemTime(now + 48 * hour - 1);
+    expect(candidates()).toEqual([check]);
+    vi.setSystemTime(now + 48 * hour);
+    expect(candidates()).toEqual([]);
+    expect(read()).toEqual(before);
+    expect(fs.readdirSync(dir).sort()).toEqual([
+      "claimed",
+      "notice-" + now,
+      "status.json",
+    ]);
+    for (const file of proofs) expect(fs.statSync(file).size).toBe(0);
+  },
+);
+
+it("requires consent, a claimed submission and a reported terminal result without a stop or pending request", () => {
+  const { dir, proofs } = approvedCallback();
+  for (const file of proofs) {
+    fs.unlinkSync(file);
+    expect(candidates(), path.basename(file)).toEqual([]);
+    fs.writeFileSync(file, "", { mode: 0o600, flag: "wx" });
+  }
+  for (const name of ["stop", "request.json"]) {
+    save(dir, name, true);
+    expect(candidates(), name).toEqual([]);
+    fs.unlinkSync(path.join(dir, name));
+  }
+  expect(candidates()).toHaveLength(1);
+});
+
+it.each(["text", "webhook"] as const)(
+  "rejects missing, altered or ambiguous callback evidence for %s",
+  (source) => {
+    approvedCallback(source);
+    const [request, preview, approval, opening, report] = read().messages;
+    const offer = preview.callbackOffer!;
+    const origin = approval.photonOrigin!;
+    function reject(name: string, messages: Message[]) {
+      update((db) => {
+        db.messages = messages;
+      });
+      expect(candidates(), name).toEqual([]);
+    }
+    const parent = (change: Partial<Message>) => [
+      request,
+      { ...preview, ...change },
+      approval,
+      opening,
+      report,
+    ];
+    const answer = (change: Partial<Message>) => [
+      request,
+      preview,
+      { ...approval, ...change },
+      opening,
+      report,
+    ];
+    const result = (change: Partial<Message>) => [
+      request,
+      preview,
+      approval,
+      opening,
+      { ...report, ...change },
+    ];
+    for (const change of [
+      { owner: digest("someone else") },
+      { approvedBy: undefined },
+      { approvedBy: request.id },
+      { closedAt: undefined },
+      { expiresAt: offer.closedAt! },
+      { promptHash: digest("different question") },
+    ])
+      reject(
+        Object.keys(change)[0],
+        parent({ callbackOffer: { ...offer, ...change } }),
+      );
+    for (const changes of [
+      { channel: "console" },
+      { failed: true },
+      { mocked: true },
+      { providerId: undefined },
+    ] satisfies Partial<Message>[]) {
+      reject("preview " + Object.keys(changes)[0], parent(changes));
+      reject("report " + Object.keys(changes)[0], result(changes));
+    }
+    reject("ordinary web task", parent({ callbackOffer: undefined }));
+    reject("changed question", parent({ text: "Send a different request?" }));
+    reject("missing origin", answer({ photonOrigin: undefined }));
+    reject(
+      "other person",
+      answer({ photonOrigin: { ...origin, personId: "other" } }),
+    );
+    reject(
+      "before preview",
+      answer({ photonOrigin: { ...origin, sentAt: iso(now - 2 * minute) } }),
+    );
+    reject("mixed channel", answer({ channel: "console" }));
+    reject("not permission", answer({ text: "yes but only tomorrow" }));
+    if (source !== "text") {
+      reject(
+        "wrong reaction parent",
+        answer({ reactionTo: opening.providerId }),
+      );
+      reject("missing reaction source", answer({ reactionSource: undefined }));
+    }
+    reject("interrupted approval", [
+      request,
+      preview,
+      { ...request, id: randomUUID() },
+      approval,
+      opening,
+      report,
+    ]);
+    reject("duplicate origin", [...answer({}), approval]);
+    reject("duplicate parent", [
+      ...answer({}),
+      { ...opening, providerId: preview.providerId, id: randomUUID() },
+    ]);
+    reject("wrong report", result({ id: randomUUID() }));
+    reject("changed report", result({ text: "Something else happened." }));
+    reject("missing report", [request, preview, approval, opening]);
+    reject("duplicate report", [
+      ...answer({}),
+      { ...report, providerId: randomUUID() },
+    ]);
+    reject("duplicate report provider", [
+      ...answer({}),
+      { ...opening, providerId: report.providerId, id: randomUUID() },
+    ]);
+  },
+);
+
+it("ignores other hosts, other channels, later tasks, success, cancellation and failures before submission", () => {
+  const { meta, dir, status } = approvedCallback();
+  for (const change of [
+    { by: "web" },
+    { started: now - 2 * minute },
+    { started: now + 1 },
+  ]) {
+    save(root(), "current.json", { ...meta, ...change });
+    expect(candidates()).toEqual([]);
+  }
+  save(root(), "current.json", meta);
+  for (const change of [
+    { host: "other.example.org" },
+    {
+      status: "succeeded",
+      detail:
+        "Appointment request received. No appointment time has been confirmed.",
+    },
+    { detail: "I stopped before submitting." },
+    {
+      detail:
+        "The form, contact details or permission changed. I stopped without submitting.",
+    },
+  ]) {
+    const changed = { ...status, ...change };
+    save(dir, "status.json", changed);
+    update((db) => {
+      db.messages.at(-1)!.text = changed.detail;
+    });
+    expect(candidates(), changed.detail).toEqual([]);
+  }
+  save(dir, "status.json", status);
+  update((db) => {
+    db.messages.at(-1)!.text = status.detail;
+  });
+  const newer = { ...meta, id: "web_111111111111", started: now + 1 };
+  vi.setSystemTime(now + minute);
+  save(root(), "current.json", newer);
+  save(path.join(root(), newer.id), "status.json", {
+    ...status,
+    at: Date.now(),
+  });
+  expect(candidates()).toEqual([]);
+});
+
+it("honors a same-attempt operator marker and replaces an old one after a fresh callback", () => {
+  approvedCallback();
+  vi.setSystemTime(now + 5 * hour);
+  const fresh = one(/callback/i);
+  const marker = { err: true, confirmed: false, at: iso(now + minute) };
+  const write = (change: Partial<typeof marker> & { canceled?: boolean }) =>
+    save(config.dataDir, "clinic-callback.json", { ...marker, ...change });
+  write({});
+  const combined = one(/callback/i);
+  expect(combined.due).toBe(now + minute + 4 * hour);
+  expect(combined.key).toBe(fresh.key);
+  for (const resolved of [{ confirmed: true }, { canceled: true }]) {
+    write(resolved);
+    expect(candidates()).toEqual([]);
+  }
+  for (const prior of [{}, { confirmed: true }, { canceled: true }]) {
+    write({ ...prior, at: iso(now - 12 * hour) });
+    expect(candidates()).toEqual([fresh]);
+  }
+});
+
+it.each(["automatic", "operator"] as const)(
+  "never schedules another attempt after an ambiguous %s reminder when the marker changes",
+  async (first) => {
+    approvedCallback();
+    const marker = { err: true, confirmed: false, at: iso(now + minute) };
+    const file = path.join(config.dataDir, "clinic-callback.json");
+    if (first === "operator")
+      save(config.dataDir, "clinic-callback.json", marker);
+    vi.setSystemTime(now + 5 * hour);
+    const simulated = vi.fn(async () => false);
+    const id = one(/callback/i).key;
+    await dispatchDueNudges(simulated);
+    expect(simulated).toHaveBeenCalledOnce();
+    if (first === "operator") fs.unlinkSync(file);
+    else save(config.dataDir, "clinic-callback.json", marker);
+    vi.setSystemTime(now + 8 * hour);
+    expect(one(/callback/i).key).toBe(id);
+    await dispatchDueNudges(simulated);
+    expect(simulated).toHaveBeenCalledOnce();
+  },
+);
+
+it("honors a reminder attempted under the original operator key", async () => {
+  const marker = { err: true, confirmed: false, at: iso(now + minute) };
+  save(config.dataDir, "clinic-callback.json", marker);
+  vi.setSystemTime(now + 5 * hour);
+  const simulated = vi.fn(async () => true);
+  await dispatchDueNudges(simulated);
+  expect(simulated).toHaveBeenCalledOnce();
+  // Reconstruct the matching local claim after the earlier operator-only
+  // dispatcher already recorded delivery.
+  approvedCallback();
+  vi.setSystemTime(now + 8 * hour);
+  await dispatchDueNudges(simulated);
+  expect(simulated).toHaveBeenCalledOnce();
+});
+
+it("does not infer authorization from an error marker and a rejected reply", () => {
+  approvedCallback();
+  save(config.dataDir, "clinic-callback.json", {
+    err: true,
+    confirmed: false,
+    at: iso(now),
+  });
+  for (const answer of [
+    "no",
+    "yes if they call tomorrow",
+    "actually, don't send that",
+  ]) {
+    update((db) => {
+      db.messages[2].text = answer;
+    });
+    expect(candidates()).toEqual([]);
+  }
+});
+
+it("rejects cross-pairing and superseded proposals, even with the previous claim present", () => {
+  approvedCallback();
+  update((db) => {
+    db.photonSpace!.personId = "unrelated";
+  });
+  expect(candidates()).toEqual([]);
+  update((db) => {
+    db.photonSpace = pin;
+  });
+  const preview = read().messages[1];
+  const offer = {
+    ...preview.callbackOffer!,
+    id: randomUUID(),
+    closedAt: undefined,
+    approvedBy: undefined,
+  };
+  outbound(preview.text, { callbackOffer: offer });
   expect(candidates()).toEqual([]);
 });
 

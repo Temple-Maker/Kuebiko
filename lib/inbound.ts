@@ -164,7 +164,15 @@ export async function handleInboundText(
       return "I cleared the clinic request. Nothing was submitted.";
     });
   }
-  if (reply) {
+  // Accepting the suggested wording only prepares a draft. The review
+  // and the eventual decision about submission are separate turns.
+  const suggestedNote =
+    db.careDialog?.stage === "details" &&
+    !db.runs.some((r) => !r.endedAt) &&
+    !reply?.id &&
+    !context.approvalId &&
+    /^(?:yes|ok)[.!]?$/i.test(text);
+  if (reply && !suggestedNote) {
     const pending = db.approvals.filter(
       (a) =>
         a.status === "pending" &&

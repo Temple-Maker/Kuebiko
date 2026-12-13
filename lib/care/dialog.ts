@@ -11,10 +11,29 @@ const DAY =
   /\b(mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/i;
 const DATE =
   /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\b/i;
-const choice = (text: string) =>
-  /^(?:(?:option|number|time|choice)\s*|#)?([1-4])(?:[.!]| please)?$/i.exec(
-    text,
-  )?.[1];
+function choice(text: string) {
+  const phrase = text
+    .toLowerCase()
+    .replaceAll("’", "'")
+    .replace(/[.!]$/, "")
+    .replace(
+      /^(?:please |i'll take |i'd like |let's (?:do|go with) |how about )/,
+      "",
+    )
+    .replace(/^(?:the )?(?:(?:option|number|time|choice)\s*|#)?/, "")
+    .replace(
+      /(?: (?:one|option|slot|time))?(?: works(?: for (?:me|us))?)?(?:,? please)?$/,
+      "",
+    );
+  const choices = [
+    ["1", "one", "1st", "first"],
+    ["2", "two", "2nd", "second"],
+    ["3", "three", "3rd", "third"],
+    ["4", "four", "4th", "fourth"],
+  ];
+  const selected = choices.findIndex((words) => words.includes(phrase));
+  return selected < 0 ? undefined : String(selected + 1);
+}
 const known = (text: string) =>
   /\b(intake|new patient|registration|enrollment|enrolment)\b/i.test(text)
     ? "intake"
@@ -59,7 +78,7 @@ function profile(
 }
 
 const busy =
-  "I’m still working on a request. Text status or stop before starting another.";
+  "I’m still working on the first request. I’ll finish that one unless you’d like me to stop.";
 function describeSlots(
   slots: VisitSlot[],
   photonRequestIds: string[] | undefined,
@@ -77,9 +96,7 @@ function describeSlots(
     page
       .map((s, i) => i + 1 + ". " + s.label.replace(/ Pacific$/, ""))
       .join("\n") +
-    "\nReply with a number" +
-    (offset + 4 < slots.length ? ", more" : "") +
-    " or cancel."
+    (offset + 4 < slots.length ? "\nI can also check other times." : "")
   );
 }
 
@@ -134,10 +151,10 @@ function dates(text: string, slots: VisitSlot[]) {
 }
 const details = (kind: CareRequest["kind"]) =>
   kind === "intake"
-    ? "What should I put in the intake notes for Maya at Bright Steps? Use a short test note, or reply skip for “Speech therapy intake”."
-    : "Which records should I request for Maya from Bright Steps? Reply with a short description, or skip for “Most recent speech therapy visit”.";
+    ? "What would you like in Maya’s intake notes? I can keep it simple with “Speech therapy intake”."
+    : "Which records should I request for Maya? A short description is enough. I can also ask for the most recent speech therapy visit.";
 const which =
-  "Which Bright Steps form for Maya? Reply 1 for new patient intake, 2 to request records, or cancel.";
+  "Which does Maya need at Bright Steps, new patient intake or a request for records?";
 function pickForm(
   kind: CareRequest["kind"] | undefined,
   photonRequestIds: string[] | undefined,
@@ -268,7 +285,11 @@ export function handleCareText(
     return describeSlots(candidates, initial);
   }
   if (!pending) return;
-  if (/^cancel|^stop|^never mind|^nevermind|^no[.!]?$/i.test(text)) {
+  if (
+    /^cancel|^stop|^never mind|^nevermind|^(?:no(?:pe)?(?:,? (?:thanks|thank you))?|not now)[.!]?$/i.test(
+      text,
+    )
+  ) {
     clear(pending);
     return "I set that request aside. Nothing was submitted.";
   }
@@ -303,16 +324,23 @@ export function handleCareText(
     )
       return "Please use a test note up to 180 characters, with no contact information, links, money or card numbers.";
     if (!clear(pending)) return "That request changed. Please start again.";
-    const detail = /^(?:skip|none|default)[!.]?$/i.test(text)
-      ? pending.kind === "intake"
-        ? "Speech therapy intake"
-        : "Most recent speech therapy visit"
-      : text;
+    const detail =
+      /^(?:skip|none|default|(?:yes|ok(?:ay)?|sure)(?:,? please)?|sounds good|that works|that[’']s fine|keep it simple|use (?:that|the default)|no extra notes)[!.]?$/i.test(
+        text,
+      )
+        ? pending.kind === "intake"
+          ? "Speech therapy intake"
+          : "Most recent speech therapy visit"
+        : text;
     return profile(pending.kind, detail, continued);
   }
   if (pending.stage === "slot" && pending.slots) {
     const offset = pending.offset ?? 0;
-    if (/^(more|next|other times)$/i.test(text))
+    if (
+      /^(?:more|next|other times|more options|what else|any other (?:times|options|openings)|can i see more)(?:,? please)?[.?!]?$/i.test(
+        text,
+      )
+    )
       return describeSlots(
         pending.slots,
         continued,
@@ -341,7 +369,7 @@ export function handleCareText(
     if (!selected)
       return specific
         ? describeSlots(candidates, continued)
-        : "Choose one of the listed numbers, ask for another day, or reply cancel.";
+        : "Which time works best? I can also check another day.";
     if (!clear(pending)) return "That request changed. Please start again.";
     if (!fresh.some((s) => s.start === selected.start))
       return "That time was just taken. " + describeSlots(fresh, continued);

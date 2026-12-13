@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { config } from "@/lib/config";
 import { read, update, now } from "@/lib/store";
 import { handleCareText } from "@/lib/care/dialog";
@@ -69,7 +69,7 @@ it("binds a stale slot reply and declines untracked providers", () => {
   expect(handleCareText("book an appointment Saturday")).toMatch(
     /No Bright Steps openings/,
   );
-  expect(handleCareText("1")).toMatch(/listed numbers/);
+  expect(handleCareText("1")).toMatch(/Which time/);
   expect(handleCareText("book an appointment in the afternoon")).not.toContain(
     "AM Pacific",
   );
@@ -247,3 +247,59 @@ it("refines dates without treating an availability question as a choice", () => 
   ).toBe(true);
   expect(read().runs).toHaveLength(0);
 });
+
+it("lets a parent refer to the visible slot in ordinary words", () => {
+  const initial = handleCareText("Book an appointment with Bright Steps");
+  expect(initial).not.toMatch(/reply with|text me|say “/i);
+  const offered = read().careDialog?.slots?.[1];
+  expect(offered).toBeDefined();
+  expect(handleCareText("not the second one")).toMatch(/Which time/);
+  expect(handleCareText("The second one works for us.")).toMatchObject({
+    request: { kind: "book", slot: offered },
+  });
+});
+it("understands form choices and agrees on a note before the final review", () => {
+  expect(handleCareText("Fill out a form")).not.toMatch(/reply 1/i);
+  expect(handleCareText("I’ll take the first one")).toMatch(/intake notes/);
+  expect(handleCareText("Yes, please")).toMatchObject({
+    request: { kind: "intake", detail: "Speech therapy intake" },
+  });
+  expect(read().approvals).toHaveLength(0);
+});
+
+it.each(["no thanks", "no, thank you", "not now", "nope!"])(
+  "doesn't record %s as a clinic note",
+  async (answer) => {
+    handleCareText("Request records");
+    expect(await handleInboundText(answer, "web")).toContain(
+      "Nothing was submitted",
+    );
+    expect(read().careDialog).toBeUndefined();
+    expect(read().runs).toHaveLength(0);
+  },
+);
+
+it.each(["yes", "ok", "sure, please"])(
+  "uses %s to prepare a suggested note with a separate review",
+  async (answer) => {
+    const runner = await import("@/lib/runner");
+    const start = vi
+      .spyOn(runner, "startRunInBackground")
+      .mockResolvedValue({} as never);
+    try {
+      const question = await handleInboundText(
+        "Fill out the Bright Steps intake form",
+        "web",
+      );
+      expect(question).toContain("Speech therapy intake");
+      expect(await handleInboundText(answer, "web")).toContain(
+        "I’ll ask before I submit",
+      );
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start.mock.calls[0][3]?.detail).toBe("Speech therapy intake");
+      expect(read().approvals).toHaveLength(0);
+    } finally {
+      start.mockRestore();
+    }
+  },
+);

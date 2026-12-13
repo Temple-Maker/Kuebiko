@@ -71,7 +71,7 @@ export async function handleMachineText(
   if (request.length > 500) return "Keep machine commands to 500 characters or fewer.";
   const values = stats ? numbers(request.slice(stats[0].length)) : null;
   if (values === undefined)
-    return "Try “machine stats 4, 8, 12”. Separate 1–100 numbers with spaces or commas. Use up to 6 decimal places and values between -10 million and 10 million.";
+    return "Which numbers should I use? Try separating up to 100 numbers with spaces or commas. Use up to 6 decimal places and values between -10 million and 10 million.";
 
   try {
     const result: unknown = JSON.parse(await run(values));

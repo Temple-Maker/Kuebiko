@@ -23,9 +23,13 @@ import {
   ReadAttempts,
   unsupportedReceipt,
 } from "./recovery";
-import { handleAvailabilityText } from "../personal/availability";
+import {
+  calSlug,
+  handleAvailabilityText,
+  providerName,
+} from "../personal/availability";
 import { handleCalendarText } from "../personal/calendar";
-import { sendDirectedMail } from "./mail";
+import { sendDirectedMail, verifiedMailRequest } from "./mail";
 import { id, read } from "../store";
 import { safeWebUrl } from "./urls";
 import { config } from "../config";
@@ -134,6 +138,101 @@ export function savedSites() {
   } catch {}
   return map;
 }
+
+// Once public evidence is in the conversation, neither that evidence nor
+// prior turns can supply a calendar name. Use only the current human request.
+function currentCalendarRequest(text: string, ctx: Context) {
+  if (ctx.by !== "photon" || !verifiedMailRequest(text, ctx)) return false;
+  const last = read().messages.findLast(
+    (m) => m.channel === "photon" && m.direction === "in",
+  );
+  return last?.id === ctx.photonId && !last?.privateKind;
+}
+
+function requestedCalendars(text: string, ctx: Context): string[] {
+  const request = text
+    .replace(/(?:https?:\/\/|www\.)\S+|\S+@\S+/gi, " ")
+    .replace(/ +/g, " ")
+    .toLowerCase();
+  if (
+    !/\b(?:availability|available|appointments?|calendars?|cal\.com|openings?\b(?! hours)|slots?|free times?|fit me in|when can (?:i|we) see)\b/.test(request) ||
+    /\b(?:skip|except|exclude|never|without|not|don['’]t)\b(?! book(?:ing)?\b)/.test(request) ||
+    !currentCalendarRequest(text, ctx)
+  ) return [];
+  const names = new Map<string, string>();
+  try {
+    const saved: unknown = JSON.parse(process.env.KUEBIKO_SCHEDULES || "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return [];
+    for (const [raw, path] of Object.entries(saved)) {
+      const name = raw.trim().replace(/ +/g, " ");
+      if (!providerName.safeParse(name).success || typeof path !== "string") continue;
+      const parts = path.split("/");
+      if (parts.length !== 2 || !parts.every((part) => calSlug.safeParse(part).success)) continue;
+      if (names.has(name.toLowerCase())) return [];
+      names.set(name.toLowerCase(), name);
+    }
+  } catch {
+    return [];
+  }
+  if (!names.size) return [];
+  // Match whole, longest aliases first so “Cedar Studio” cannot grant “Cedar”.
+  const aliases = [...names.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replaceAll(".", "\\."));
+  const word = "[\\p{L}\\p{M}\\p{N}_'’-]";
+  const match = new RegExp(
+    `(?<!${word})(${aliases.join("|")})(?:['’]s)?(?!${word})`,
+    "gu",
+  );
+  const found = new Set<string>();
+  for (const hit of request.matchAll(match)) {
+    // “Studio West’s calendar” belongs to a longer name than “Studio”.
+    const rest = request.slice(hit.index + hit[0].length);
+    if (/^ [\p{L}\p{M}\p{N}_-]+['’]s\b/u.test(rest)) continue;
+    found.add(names.get(hit[1])!);
+  }
+  return [...found];
+}
+
+// Public hours can accompany a raw calendar, but cannot validate a slot.
+// Keep the tool's complete answer and its own citations, never the draft.
+function independentHours(
+  request: string,
+  query: string,
+  report: string,
+  providers: string[],
+) {
+  const [line, ...sources] = report.split("\n");
+  const prefix = "Web research · ";
+  if (
+    !line.startsWith(prefix) ||
+    !sources.length ||
+    sources.some((url) => !safeWebUrl(url) || /(^|\.)cal\.com$/i.test(new URL(url).hostname))
+  )
+    return false;
+  const fact = line.slice(prefix.length);
+  if (
+    [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(fact)].length !== 1 ||
+    !/\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight)\b/i.test(fact) ||
+    /[;!?]|\b(?:appointments?|appts?|availab\w*|book\w*|calendars?|meetings?|openings?|providers?|reserv\w*|slots?|visits?)\b/i.test(fact) ||
+    unsupportedReceipt(fact, request) ||
+    isLocationText(fact)
+  )
+    return false;
+
+  // Require a distinct public subject named in both the question and lookup.
+  const words = (s: string) =>
+    " " + s.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
+      .replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+  const publicText = words(query + " " + fact);
+  if (providers.some((name) => publicText.includes(words(name)))) return false;
+  const subject =
+    /^(?:the )?(.+?) (?:opens?|closes?|is|are|offers?|runs?|departs?|arrives?|starts?|ends?)\b/i.exec(fact)?.[1];
+  return !!subject &&
+    words(request).includes(words(subject)) &&
+    words(query).includes(words(subject));
+}
+
 function history(text: string, ctx: Context): Turn[] {
   if (ctx.by !== "web" && ctx.by !== "photon") return [];
   const channel = ctx.by === "web" ? "console" : "photon";
@@ -305,6 +404,9 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   const links = new Set<string>(),
     calendars = new Set<string>();
   const schedules: string[] = [];
+  const providers: string[] = [];
+  const reports: { query: string; text: string }[] = [];
+  let requested: string[] = [];
   let options = reminderTurn
     ? [reminderTool]
     : emailTurn
@@ -347,8 +449,12 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           return "I couldn’t verify a public place without sharing a location. Which neighborhood should I check?";
         if (unsupportedReceipt(prose, text))
           return "I don’t have a verified result for that action yet.";
-        if (schedules.length && mismatchedSlot(prose, schedules))
-          return schedules.join("\n\n");
+        if (schedules.length && mismatchedSlot(prose, schedules)) {
+          const hours = reports.findLast((report) =>
+            independentHours(text, report.query, report.text, providers),
+          );
+          return (hours ? [hours.text, ...schedules] : schedules).join("\n\n");
+        }
         if (priceConflict) return [priceConflict, ...links].join("\n");
         if (consulted && i < 3 && attempts.reconsider(prose)) continue;
         if (!prose)
@@ -403,7 +509,12 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           result = await attempts.run(
             tool,
             question,
-            () => researchForAgent(question, mode),
+            async () => {
+              const observation = await researchForAgent(question, mode);
+              if (mode === "verify" && observation.status === "verified")
+                reports.push({ query: question, text: observation.text });
+              return observation;
+            },
             mode,
           );
           if (result.startsWith("Web research · ")) {
@@ -452,14 +563,26 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           result = handleCalendarText("export appointment");
           break;
         case "availability": {
-          const alias = cal ? cal[0] : a.alias;
+          let alias = cal ? cal[0] : a.alias;
+          if (consulted) {
+            // The model schema guides selection but never authorizes a read.
+            const named = requested.find(
+              (name) => name.toLowerCase() === alias?.toLowerCase(),
+            );
+            if (!named || !currentCalendarRequest(text, ctx))
+              throw Error("Unrequested calendar");
+            alias = named;
+          }
           result = await attempts.run(tool, alias, async () => {
             const value = await handleAvailabilityText(
               alias
                 ? "check availability for " + alias
                 : "appointment providers",
             );
-            if (alias && value) schedules.push(value);
+            if (alias && value) {
+              schedules.push(value);
+              providers.push(alias);
+            }
             for (const url of value?.split("\n") ?? [])
               if (/^https:\/\/cal\.com\/[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(url))
                 calendars.add(url);
@@ -542,6 +665,17 @@ export async function converse(text: string, ctx: Context): Promise<string> {
                 t.name === "machine" ||
                 (tool === "availability" && t.name === "availability"),
             );
+      if (tool === "research" && options.length) {
+        requested = requestedCalendars(text, ctx);
+        if (requested.length)
+          options.push(
+            capability(
+              "availability",
+              "Check openings only for a provider named in the current request.",
+              { alias: [...requested] },
+            ),
+          );
+      }
     }
   } catch {
     await metric("failure", { consulted }, session);

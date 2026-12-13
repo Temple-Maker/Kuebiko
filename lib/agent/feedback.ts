@@ -460,7 +460,7 @@ export async function handleFeedback(
   const rating = choice === "helpful" || choice === "unhelpful";
   if (!explicit && !question && (!choice || rating)) return;
   if (!question && !choice)
-    return "I didn’t change anything. Try “feedback: helpful”, “feedback: not helpful”, “group safe fills”, “read fields one by one”, “short updates” or “more detail”. Approval rules stay in place.";
+    return "I didn’t change anything. Would you like shorter updates, more detail, or a different pace when I fill out forms? I’ll still ask before submitting.";
   const db = read();
   const run = db.runs.findLast(closed);
   if (!run)

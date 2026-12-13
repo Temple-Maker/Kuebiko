@@ -41,7 +41,12 @@ const envelope = z.object({
         id,
         projectId: id.optional(),
       }),
-      receivedBy: z.object({ id, projectId: id.optional() }),
+      receivedBy: z.object({
+        id,
+        projectId: id.optional(),
+        kind: z.literal("agent").optional(),
+      }),
+      addressedTo: z.object({ id, projectId: id.optional() }).optional(),
       space: z.object({
         projectId: id.optional(),
         kind: z.literal("direct"),
@@ -165,7 +170,10 @@ async function discuss(question: string, evidence: string) {
 
 // Called only after verifying the raw webhook signature. Claim before I/O
 // so delivery retries cannot open additional files or repeat a response.
-export async function receiveMedia(raw: unknown) {
+export async function receiveMedia(
+  raw: unknown,
+  onAccepted?: (id: string) => void,
+) {
   const event = envelope.safeParse(raw);
   if (!event.success) return;
   const { object: m, projectId } = event.data.data;
@@ -178,8 +186,9 @@ export async function receiveMedia(raw: unknown) {
   )
     return;
   if (
-    [m, m.sentBy, m.receivedBy, m.space].some(
-      (r) => r.projectId !== undefined && r.projectId !== projectId,
+    (m.addressedTo && m.addressedTo.id !== m.receivedBy.id) ||
+    [m, m.sentBy, m.receivedBy, m.addressedTo, m.space].some(
+      (r) => r?.projectId !== undefined && r.projectId !== projectId,
     )
   )
     return;
@@ -224,6 +233,7 @@ export async function receiveMedia(raw: unknown) {
     return { owner, recent };
   });
   if (!claim) return;
+  onAccepted?.(m.id);
   const reply = (text: string) =>
     pairing(read()) === claim.owner ? { text, replyTo: m.id } : undefined;
   if (

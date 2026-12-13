@@ -134,6 +134,12 @@ function received(event: unknown, db: DB) {
   return m;
 }
 
+/** The location handler masks the text before it reaches the ledger. */
+export function readReceiptTarget(event: unknown) {
+  const m = received(event, read());
+  if (m?.content.type === "text") return m.id;
+}
+
 /** Pass the verified envelope after recordPhotonInbound accepts its text. */
 export function photonThreadReference(event: unknown) {
   const db = read(),

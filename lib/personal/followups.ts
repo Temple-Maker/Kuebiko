@@ -1,10 +1,13 @@
 // Read-only suggestions. The dispatcher owns quiet hours, dismissal, locking,
 // rate limits and delivery. Nothing here authorizes a submission or a retry.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { testInbox } from "../adapters/primitive";
-import { current, get } from "../autonomy/state";
+import { consentQuestion } from "../autonomy/consent";
+import { current, get, root, type Progress } from "../autonomy/state";
+import { safeWebUrl } from "../autonomy/urls";
 import { config } from "../config";
 import { latestBooking } from "../mailbox/booking";
 import { mailbox, sameInbox } from "../mailbox/state";
@@ -15,6 +18,7 @@ import { matchesInbound, pairing } from "./tasks";
 
 type Candidate = { key: string; due: number; expires: number; body: string };
 type Ledger = DB & {
+  nudges?: { owner: string; entries: { key: string }[] };
   calReservations?: {
     claims: {
       slot: string;
@@ -60,6 +64,236 @@ function outbound(m: Message) {
   );
 }
 
+const iso = z.iso.datetime({ offset: true });
+const photonId = /^[A-Za-z0-9_-]{1,180}$/;
+
+// The browser and broker create separate, empty, exclusive claim files.
+// Neither a preview nor a browser that stopped before the click has both.
+function claimed(dir: string, name: string) {
+  const file = lstatSync(join(dir, name), { throwIfNoEntry: false });
+  return file?.isFile() && file.size === 0;
+}
+
+function accepted(db: DB, m: Message) {
+  return (
+    outbound(m) &&
+    !!m.id &&
+    photonId.test(m.providerId!) &&
+    !m.replyTo &&
+    !m.notification &&
+    !m.phoneOffer &&
+    !m.privateKind &&
+    !db.messages.some(
+      (row) =>
+        row.id === m.providerId ||
+        (row !== m && (row.id === m.id || row.providerId === m.providerId)),
+    )
+  );
+}
+
+// Only host-generated post-submit outcomes qualify. Never quote a page or
+// treat a preflight question or a successful request as an unresolved one.
+function unconfirmed(s: Progress) {
+  if (s.question || s.phoneOffer || s.callbackOffer) return false;
+  if (s.status === "uncertain")
+    return [
+      "I couldn’t verify whether the office received it. I won’t send a second request.",
+      "I couldn’t verify the result. Check the site before trying again.",
+      "I lost the browser after submitting. Check the site before trying again.",
+    ].includes(s.detail);
+  return (
+    s.status === "failed" &&
+    ([
+      "The site rejected the request or flagged a field for correction.",
+      "The site showed a submission error. Please check the form for details.",
+      "The site asks for human verification. Please open the form yourself.",
+      "The site flagged a required field. Please review the form.",
+    ].includes(s.detail) ||
+      /^The site (?:flagged|marked) (?:the (?:name|phone number|email address|comments)|SMS consent)(?: and (?:the (?:name|phone number|email address|comments)|SMS consent))?(?: as required)?\. Please (?:review|check) the form\.$/.test(
+        s.detail,
+      ))
+  );
+}
+
+function callbackApproval(db: DB, preview: Message, reply: Message) {
+  const sentAt = reply.photonOrigin?.sentAt;
+  if (
+    !sentAt ||
+    !iso.safeParse(sentAt).success ||
+    !photonId.test(reply.id) ||
+    !iso.safeParse(reply.at).success ||
+    !matchesInbound(db, reply.text, {
+      by: "photon",
+      photonId: reply.id,
+      sentAt,
+    }) ||
+    db.messages.some((m) => m.providerId === reply.id)
+  )
+    return false;
+  const start = db.messages.indexOf(preview),
+    end = db.messages.indexOf(reply);
+  if (start >= end) return false;
+  const between = db.messages
+    .slice(start + 1, end)
+    .filter((m) => m.channel === "photon");
+  if (reply.privateKind === "reaction") {
+    return (
+      reply.text === "👍" &&
+      reply.reactionTo === preview.providerId &&
+      (reply.reactionSource === "webhook" || reply.reactionSource === "poll") &&
+      between.every(
+        (m) =>
+          Date.parse(preview.at) <= Date.parse(m.at) &&
+          Date.parse(m.at) <= Date.parse(reply.at),
+      ) &&
+      db.messages.filter((m) => m.reactionTo === preview.providerId).length ===
+        1
+    );
+  }
+  // Text confirmations, unlike a native like, have no persisted parent ID.
+  // The original callback broker accepts them only on the preceding offer.
+  return (
+    between.length === 0 &&
+    !reply.privateKind &&
+    !reply.reactionTo &&
+    !reply.reactionSource &&
+    /^(?:yes|yep|yeah|yup|sure|ok(?:ay)?|go ahead|please do|send it|sounds good|yes,? submit with sms consent|👍[🏻🏼🏽🏾🏿]?)(?:[, ]+please)?[.! ]*$/iu.test(
+      reply.text,
+    )
+  );
+}
+
+type CallbackMarker = {
+  at: string;
+  err: boolean;
+  confirmed: boolean;
+  canceled?: boolean;
+  cancelled?: boolean;
+};
+
+function unresolvedCallback(db: Ledger, now: number) {
+  const marker = get<CallbackMarker>(config.dataDir, "clinic-callback.json");
+  const recorded = marker && Date.parse(iso.parse(marker.at));
+  const preview = db.messages.findLast((m) => m.callbackOffer);
+  const offer = preview?.callbackOffer;
+  const shown = preview ? Date.parse(preview.at) : -Infinity;
+  if (recorded !== undefined && recorded > now) return;
+  // Keep the existing operator-only path for receipts predating phone offers.
+  const manual =
+    marker?.err === true &&
+    marker.confirmed === false &&
+    !marker.canceled &&
+    !marker.cancelled;
+  if (!preview || !offer) {
+    if (manual && recorded !== undefined)
+      return { id: key("callback", recorded), at: recorded };
+    return;
+  }
+  const owner = pairing(db);
+  if (
+    !owner ||
+    owner !== offer.owner ||
+    config.photon.mock !== false ||
+    !config.photon.apiKey ||
+    !config.photon.webhookSecret ||
+    db.photonSpace?.personId === db.photonSpace?.senderId ||
+    (db.nudges && db.nudges.owner !== owner)
+  )
+    return;
+  // An operator record since this proposal wins, including a later resolution.
+  // A newer offer supersedes earlier attempts. Never scan old web directories.
+  const matching = recorded !== undefined && recorded >= shown;
+  if (matching && !manual) return;
+  const job = current();
+  if (!job || job.meta.by !== "photon" || !unconfirmed(job.status)) return;
+  const {
+    dir,
+    meta: { started },
+    status: { at, host, detail },
+  } = job;
+  const { approvedBy, closedAt, expiresAt } = offer;
+  if (
+    !approvedBy ||
+    !closedAt ||
+    !z.uuid().safeParse(offer.id).success ||
+    !iso.safeParse(preview.at).success ||
+    ![at, started, closedAt, expiresAt].every(Number.isSafeInteger) ||
+    !(
+      shown <= closedAt &&
+      closedAt <= started &&
+      started < expiresAt &&
+      started <= at &&
+      at <= now &&
+      now < at + 2 * day
+    ) ||
+    !safeWebUrl(offer.url) ||
+    new URL(offer.url).hostname !== host ||
+    preview.text !== consentQuestion(host) ||
+    digest(preview.text) !== offer.promptHash ||
+    !accepted(db, preview) ||
+    db.messages.some(
+      (m) =>
+        m !== preview &&
+        m.callbackOffer &&
+        (m.callbackOffer.id === offer.id ||
+          m.callbackOffer.approvedBy === approvedBy),
+    )
+  )
+    return;
+
+  // request.json is erased on completion. Link the current task to the
+  // signed decision that launched it, never to an older successful approval.
+  const report = db.messages.find((m) => m.id === job.meta.id + "-" + at);
+  if (
+    !report ||
+    report.callbackOffer ||
+    report.text !== detail ||
+    !iso.safeParse(report.at).success ||
+    !accepted(db, report) ||
+    !(at <= Date.parse(report.at) && Date.parse(report.at) <= now)
+  )
+    return;
+  const reply = db.messages
+    .slice(0, db.messages.indexOf(report))
+    .findLast(
+      (m) =>
+        m.channel === "photon" &&
+        m.direction === "in" &&
+        Date.parse(m.at) <= started,
+    );
+  if (
+    !reply ||
+    reply.id !== approvedBy ||
+    !callbackApproval(db, preview, reply)
+  )
+    return;
+  const sent = Date.parse(reply.photonOrigin!.sentAt);
+  if (
+    !(
+      shown <= sent &&
+      sent <= closedAt &&
+      started - sent < 5 * minute &&
+      sent <= Date.parse(reply.at) &&
+      Date.parse(reply.at) <= started
+    ) ||
+    !claimed(root(), "consent-" + offer.id) ||
+    !claimed(dir, "claimed") ||
+    !claimed(dir, "notice-" + at) ||
+    existsSync(join(dir, "stop")) ||
+    existsSync(join(dir, "request.json"))
+  )
+    return;
+  // Keep one identity even if the operator adds or updates a marker later.
+  // The dispatcher hashes candidate keys on disk. Honor a dismissal or any
+  // delivery attempt made by the older, timestamp-based implementation.
+  if (
+    matching &&
+    db.nudges?.entries.some((e) => e.key === digest(key("callback", recorded)))
+  )
+    return;
+  return { id: key("callback", offer.id), at: matching ? recorded : at };
+}
+
 // Older code-based approvals predate parent IDs. Short replies and tapbacks
 // must follow the exact review recorded on the successful claim.
 function reservationApproval(
@@ -68,8 +302,10 @@ function reservationApproval(
   preview: Message | undefined,
   parentId?: string,
 ) {
-  const plain = reply.privateKind === undefined && reply.reactionTo === undefined;
-  if (plain && /^confirm reservation [a-f0-9]{6}$/i.test(reply.text)) return true;
+  const plain =
+    reply.privateKind === undefined && reply.reactionTo === undefined;
+  if (plain && /^confirm reservation [a-f0-9]{6}$/i.test(reply.text))
+    return true;
   if (
     !preview ||
     !reply.photonOrigin ||
@@ -127,19 +363,12 @@ export function proactiveCandidates(): Candidate[] {
   const manual = optional(manualConfirmationStart);
   if (manual) meeting(manual);
   optional(() => {
-    const item = get<{
-      at: string;
-      err: boolean;
-      confirmed: boolean;
-      canceled?: boolean;
-    }>(config.dataDir, "clinic-callback.json");
-    if (item?.err !== true || item.confirmed !== false || item.canceled) return;
-    const at = Date.parse(item.at);
-    if (at <= now)
+    const callback = unresolvedCallback(db, now);
+    if (callback)
       add(
-        key("callback", at),
-        at + 4 * hour,
-        at + 2 * day,
+        callback.id,
+        callback.at + 4 * hour,
+        callback.at + 2 * day,
         "I couldn’t confirm whether the office got your callback request. I haven’t submitted it again.",
       );
   });
@@ -183,7 +412,12 @@ export function proactiveCandidates(): Candidate[] {
       if (
         index >= 0 &&
         inbound(thread[index]) &&
-        reservationApproval(db, thread[index], thread[index - 1], claim.parentId)
+        reservationApproval(
+          db,
+          thread[index],
+          thread[index - 1],
+          claim.parentId,
+        )
       )
         meeting(start);
     }

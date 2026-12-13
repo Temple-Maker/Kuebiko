@@ -93,3 +93,11 @@ The public browser passed an isolated Notte and smol survey retest. It paused fo
 The parent can ask for a recurring reminder, clarify a field in everyday language and ask what went wrong without starting a new browser job. Tests cover a task before the request, an initial delay followed by a different cadence, finite counts, Pacific calendar transitions, cancellation, restarts and unconfirmed delivery. The original unsupported recurring request was never replayed. The phone checker still matches the original one-time reminder and the separate confirmed test booking. A new read-only check matched the stored family source to Primitive. The smol statistics check returned four values with mean 2, median 1.5 and sum 8.
 
 The correction rehearsal uses five field types from a read-only inspection. A separate browser-free signed webhook test checks the exact message, one-time claim and absence of a transcript. Local Chromium tests apply a fictional correction to a blank, disconnected copy. They check the phone field alone changes, leave SMS unchecked and make no form request. The rehearsal requires a private target and cannot update saved contact details.
+
+## 14:39 · Phone conversations
+
+A parent can clarify a reminder in a second message, change the time while keeping the original day, or cancel the just-created series. All six previously missed short answers worked in the signed test conversations with simulated delivery. The first live series was canceled manually to honor a missed reply before the first alert. A new phone check is pending.
+
+Read receipts start when Florence accepts a message from the paired iMessage conversation. Tests cover duplicate events, stale messages and receipt failures. A read receipt is separate from proof that a chore succeeded. The next check is whether Messages displays it on the phone.
+
+The callback follow-up can now use a verified but unresolved submission. It never submits a second request. Public opening hours have separate sources from appointment availability.

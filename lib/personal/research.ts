@@ -283,7 +283,7 @@ export async function handleResearchText(
   if (!command) return;
   const tail = input.slice(command[0].length);
   if (!tail.startsWith(" "))
-    return publicOnly + " Try “Research Seattle museum hours”.";
+    return publicOnly + " What would you like me to look up?";
   if (/[\p{Cc}\p{Cf}]/u.test(tail)) return "I didn’t search. " + publicOnly;
   return researchReply(await lookup(tail.trim(), "research")).text;
 }

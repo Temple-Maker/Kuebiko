@@ -880,3 +880,122 @@ it("keeps private lists, prompts and model content out of unrelated flows", asyn
   );
   expect(read()).toEqual(before);
 });
+
+const waterRequest = "Can you remind me to water my plants every 2 minutes?";
+const retract = "Actually, cancel it, nevermind.";
+const listQuestion = "What’s my list of reminders?";
+
+async function acknowledgeWaterReminder() {
+  config.photon.mock = false;
+  const request = inbound(waterRequest);
+  const text = await chat(waterRequest, request);
+  expect(text).toContain("water my plants");
+  update((db) => {
+    db.messages.push({
+      id: "reply-" + randomUUID(),
+      channel: "photon",
+      direction: "out",
+      at: new Date().toISOString(),
+      text: text!,
+      replyTo: request.photonId,
+      providerId: randomUUID(),
+      mocked: false,
+    });
+  });
+  vi.setSystemTime(start + 10_000);
+  return request;
+}
+
+it("lists the acknowledged recurring reminder for a conversational list question", async () => {
+  await acknowledgeWaterReminder();
+  expect(await phone(listQuestion)).toMatch(/water my plants.*every 2 min/i);
+  expect(await poll(start + 2 * minute)).toBe(1);
+});
+
+it("retracts the just-acknowledged reminder and safely replays both messages", async () => {
+  const request = await acknowledgeWaterReminder();
+  const followUp = inbound(retract);
+  expect(await chat(retract, followUp)).toMatch(/cancel/i);
+  expect(await phone(listQuestion)).toMatch(/no pending reminders/i);
+  await chat(waterRequest, request);
+  await phone(stretch);
+  await chat(retract, followUp);
+  expect(await poll(start + 2 * minute)).toBe(0);
+  expect(await poll(start + 2 * minute + 10_000)).toBe(1);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+it.each([
+  "unverified",
+  "stale acknowledgement",
+  "stale follow-up",
+  "wrong parent",
+  "failed reply",
+  "no provider",
+  "intervening message",
+  "active approval",
+])("leaves the reminder intact on an unsafe follow-up (%s)", async (reason) => {
+  await acknowledgeWaterReminder();
+  if (reason === "stale acknowledgement") vi.setSystemTime(start + 6 * minute);
+  if (reason === "intervening message") inbound("What's in my inbox?");
+  update((db) => {
+    const reply = db.messages.at(-1)!;
+    if (reason === "failed reply") reply.failed = true;
+    if (reason === "no provider") delete reply.providerId;
+    if (reason !== "active approval") return;
+    const now = new Date().toISOString();
+    db.runs.push({
+      id: "visit",
+      userId: "parent",
+      choreId: "book-appointment",
+      status: "waiting_approval",
+      steps: [],
+      startedAt: now,
+    });
+    db.approvals.push({
+      id: "decision",
+      runId: "visit",
+      status: "pending",
+      action: "book",
+      payee: "clinic",
+      amountUsd: 0,
+      reason: "test",
+      createdAt: now,
+      expiresAt: new Date(start + 5 * minute).toISOString(),
+    });
+  });
+  const source = {
+    ...inbound(retract),
+    parentMessageId: reason === "wrong parent" ? randomUUID() : undefined,
+  };
+  if (reason === "unverified") source.photonId = randomUUID();
+  if (reason === "stale follow-up") vi.setSystemTime(start + 6 * minute);
+  const before = read();
+  await chat(retract, source);
+  expect(read().approvals).toEqual(before.approvals);
+  expect(read().runs).toEqual(before.runs);
+  expect(await web("My reminders")).toContain("water my plants");
+  expect(await poll(Math.max(Date.now(), start + 2 * minute))).toBe(1);
+});
+
+it.each([
+  [
+    "Remind me in 2 minutes to stretch. Actually, make that 12 minutes.",
+    "stretch",
+  ],
+  ["Remind me to do that in 2 minutes", "do that"],
+])("asks for clarification without scheduling “%s”", async (text, title) => {
+  const before = await web("My reminders");
+  expect(await phone(text)).toMatch(/\b(what|when|which|how long)\b.*\?/i);
+  await tool(text, inbound(text), "Remind me in 2 minutes to " + title);
+  await schedule(text, inbound(text), {
+    title,
+    start: "in 2 minutes",
+    repeat: "",
+    end: "",
+  });
+  expect(await web("My reminders")).toBe(before);
+  expect(await poll(start + 12 * minute)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
+});

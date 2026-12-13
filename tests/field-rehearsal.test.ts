@@ -385,3 +385,19 @@ it("checks the signature and consumes only the matching correction ahead of gene
     once.mockRestore();
   }
 });
+
+it("keeps a retired rehearsal private and accepts only the new question’s exact sample", async () => {
+  target({ retired: ["earlier"], expectedSuffix: "0142" });
+  apply.mockResolvedValue(true);
+  const content = { type: "text", format: "plain", text: "202-555-0142" };
+  expect(
+    await consumeRehearsal(
+      event({ parentMessageId: "earlier", content }),
+      apply,
+    ),
+  ).toBe(true);
+  expect(await consumeRehearsal(event(), apply)).toBe(true);
+  expect(apply).not.toHaveBeenCalled();
+  expect(await consumeRehearsal(event({ content }), apply)).toBe(true);
+  expect(apply).toHaveBeenCalledExactlyOnceWith("2025550142");
+});
