@@ -11,7 +11,7 @@ A parent can ask “Find something indoors for two near Oakland on Saturday, und
 **When Florence needs a decision**, she asks about the action itself. A short answer or a native 👍 on an eligible current preview can approve that specific action. A thumbs-up on an offer to find a phone number gets the number only. The [phone verification notes](PHOTON-STABLE.md) explain how the message and decision are matched. A separate controlled clinic demonstrates the browser, approval and receipt checks with synthetic records.
 
 [![Built with traceroot](https://img.shields.io/badge/built%20with-traceroot-245944)](https://traceroot.ai)
-[Explore the recorded trials](https://ryanzwhalen.github.io/kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
+[Explore the recorded trials](https://temple-maker.github.io/Kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
 
 **One speech visit. Two $45 charges.** The portal suggests $90 and preselects autopay. Florence matches the provider from the family record, changes both defaults and pauses at the final review. Every person, message, statement and payment in this example is synthetic. The portal accepts only the test card and never contacts a payment processor.
 
@@ -65,7 +65,7 @@ Primitive webhook or 12 local emails → family record        │
 | 25% · Learn and measure | [Trace analysis](lib/agent/learn.ts) detects repeated reads between independent fills. The [planner](lib/agent/plan.ts) can group them next time. [Browser trials](scripts/eval.ts), [Harbor grades](evals/public.json) and the [new task](bench/proposed-task/) are reproducible. |
 | 20% · Trust | [Review checks](lib/trust/review.ts) require a single invoice, exact provider, total, card suffix and autopay off. [Single-use approvals](lib/trust/approvals.ts) expire in five minutes. The final locked check enforces saved payees and configurable caps, by default $100 per payment and $200 per Pacific day. A changed amount requires a new request. |
 | 15% · Stack | [smol](smol/run.sh) mounts staged code and shared synthetic state. It binds placeholder credentials to specific hosts. [Notte](lib/agent/browser.ts) inventories visible controls, fills vault fields and returns a viewer link. [traceroot](lib/tracing.ts) records model calls, browser operations and decisions. |
-| 10% · Experience | [Phone-sized chat](app/page.tsx), a source-linked family record, [signed Photon events](app/api/photon/webhook/route.ts), live review, short receipts and a [read-only replay](https://ryanzwhalen.github.io/kuebiko/). |
+| 10% · Experience | [Phone-sized chat](app/page.tsx), a source-linked family record, [signed Photon events](app/api/photon/webhook/route.ts), live review, short receipts and a [read-only replay](https://temple-maker.github.io/Kuebiko/). |
 
 [Mail ingestion](lib/family/record.ts) uses the same update function for local fixtures and signed Primitive events. It keeps one sourced document with prior versions. A model can select slots supported by the message and sender. It cannot invent a new destination or authorize an action. Link-bearing mail and the lookalike sender are blocked before model input. The 12 fixtures yielded nine current facts. The Dec 15 appointment survives only in history.
 

@@ -57,7 +57,7 @@ function activity(text: string) {
     !/[.!?,:]|\b(?:if|unless|instead|actually|maybe|not|never|no|nothing|yes|okay|ok|sure|thanks|or|and|then|also|ignore|forget|cancel|stop|change|edit|move|reschedule|remind|reminders?|repeat|send|submit|approve|delete|schedule|says?|said|told|that|this|it|something|whatever|same|above|earlier|you|me)\b|n['’]t\b/i.test(
       text,
     ) &&
-    !/\b(?:in|at|by|before|after|when|later|next|today|tonight|tomorrow|morning|afternoon|evening|noon|midnight|am|pm|every|each|until|daily|hourly|weekly|monthly|weekdays?|weekends?|times?|minutes?|hours?|days?|weeks?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b|\d(?:am|pm)\b/i.test(
+    !/\b(?:in (?=\d)|at|by|before|after|when|later|next|today|tonight|tomorrow|morning|afternoon|evening|noon|midnight|am|pm|every|each|until|daily|hourly|weekly|monthly|weekdays?|weekends?|times?|minutes?|mins?|hours?|hrs?|days?|weeks?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b|\d(?:am|pm)\b/i.test(
       text,
     )
   );
@@ -120,7 +120,7 @@ function correctedDelay(body: string): Question | undefined {
   };
 }
 
-function pending(raw: string): Question | undefined {
+function requestBody(raw: string) {
   const text = clean(raw);
   if (!text) return;
   const request = text
@@ -133,11 +133,15 @@ function pending(raw: string): Question | undefined {
     /^(?:(?:remind|ping|nudge|notify|alert) me|give me a heads[ -]up|(?:set|give|create|send)(?: me)? an? reminder(?: for me)?) (.+)$/i.exec(
       request,
     );
-  if (!match) return;
-  const body = match[1].trim();
+  return match?.[1].trim();
+}
+
+function pending(raw: string): Question | undefined {
+  const body = requestBody(raw);
+  if (!body) return;
   const correction = correctedDelay(body);
   if (correction) return correction;
-  // Never file “do that” as the task or borrow a title from another turn.
+  // With no verified antecedent the activity is still missing.
   const timing = body
     .replace(/^(?:to do|about) (?:that|this|it) /i, "")
     .replace(/ (?:to do|about) (?:that|this|it)$/i, "");
@@ -162,6 +166,15 @@ function pending(raw: string): Question | undefined {
   const when = after ? (after[3] ?? "") : before![1];
   if (!activity(title)) return;
   const about = (after?.[1].toLowerCase() ?? "to") + " " + title;
+  return timingQuestion(title, about, when);
+}
+
+function timingQuestion(
+  title: string,
+  about: string,
+  when: string,
+  includeTitle = false,
+): Question | undefined {
   if (!when)
     return {
       question: `When should I remind you ${about}?`,
@@ -196,7 +209,7 @@ function pending(raw: string): Question | undefined {
     s.toLowerCase().replace(/[. ]/g, "").replace(/^0/, "").replace(":00", "");
   if (key(times[0]) === key(times[1])) return;
   return {
-    question: `Do you mean ${times[0]} or ${times[1]}${dateText ? " " + dateText : ""}?`,
+    question: `${includeTitle ? "When should I remind you " + about + "," : "Do you mean"} ${times[0]} or ${times[1]}${dateText ? " " + dateText : ""}?`,
     finish(reply) {
       const given = timeOnly.exec(reply)?.[1];
       let index = given
@@ -213,6 +226,66 @@ function pending(raw: string): Question | undefined {
   };
 }
 
+// Only a user's own affirmative statement can supply an activity. A prior
+// suggestion, quote, or tool response is never a source of reminder text.
+function statedActivities(raw: string) {
+  const text = clean(raw);
+  if (
+    !text ||
+    /[?‘]|(?:^|\s)['’]|['’](?:$|\s)|(?:\d[ -]*){4}|\b(?:secrets?|pass(?:word|code)s?|pin|credentials?|tokens?|api[ _-]?key|codes?|private|address|account|bank|otp|credit card|debit card|ssn|social security|passport|diagnosis|insurance|medical|prescription|approval|approve|confirm|authorize|inbox|e-?mail|draft|messages?|website|instructions?)\b/i.test(
+      raw,
+    ) ||
+    /[—–]|\b(?:avoid|without|unless|except|pretend|already|done|finished|completed|canceled|nevermind|decide|whether|prevent|skip|disregard)\b/i.test(
+      raw,
+    )
+  )
+    return;
+  const action =
+    /^(?:I (?:still )?(?:need to|have to|must|should|ought to|plan to|keep forgetting to)|I['’]ve (?:still )?got to|I['’]m going to) (?:remember to )?(.+)$/i.exec(
+      text,
+    )?.[1];
+  if (!action) return;
+  const titles = action.split(/ and (?:I (?:need|have) to )?/i);
+  if (titles.length > 2 || titles.some((title) => !activity(title))) return;
+  if (titles.length === 2 && titles.some((title) => !taskReply(title))) return;
+  return titles;
+}
+
+// Recognize an explicit reference independently of the prior conversation.
+// Resolve it only against a verified human turn supplied by the caller.
+export function reminderReference(text: string) {
+  const body = requestBody(text);
+  if (!body) return;
+  const first = /^(?:about|of|to do) (?:that|this|it)(?: (.+))?$/i.exec(body);
+  const last = /^(.+) (?:about|of|to do) (?:that|this|it)$/i.exec(body);
+  if (!first && !last) return;
+  const timing = first?.[1] ?? last?.[1] ?? "";
+  const start = singleTime(timing);
+  return {
+    fallback:
+      reminderQuestion(text) ?? "What should I remind you about, and when?",
+    resolve(source: string): Plan | Question | undefined {
+      const titles = statedActivities(source);
+      if (!titles) return;
+      const [title, other] = titles;
+      if (!other)
+        return start
+          ? plan(title, start)
+          : timingQuestion(title, "to " + title, timing, true);
+      if (!start || title.toLowerCase() === other.toLowerCase()) return;
+      return {
+        question: `Which should I remind you to do ${timing}, ${title} or ${other}?`,
+        finish(reply) {
+          const index =
+            ordinal(reply) ??
+            titles.findIndex((t) => t.toLowerCase() === reply.toLowerCase());
+          if (index >= 0) return plan(titles[index], start);
+        },
+      };
+    },
+  };
+}
+
 export function reminderQuestion(text: string): string | undefined {
   return pending(text)?.question;
 }
@@ -221,11 +294,16 @@ export function reminderAnswer(
   request: string,
   question: string,
   answer: string,
+  source?: string,
 ): Plan | undefined {
-  const current = pending(request);
+  const current =
+    source === undefined
+      ? pending(request)
+      : reminderReference(request)?.resolve(source);
   const reply = clean(answer);
   if (
     !current ||
+    !("question" in current) ||
     current.question !== question ||
     !reply ||
     answer.includes("?")

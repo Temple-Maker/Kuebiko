@@ -1,24 +1,39 @@
-// Read-only suggestions. The dispatcher owns quiet hours, dismissal, locking,
-// rate limits and delivery. Nothing here authorizes a submission or a retry.
+// Candidate discovery is read-only. An owner's update can dismiss just the
+// matching callback follow-up. Nothing here authorizes a submission or retry.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { testInbox } from "../adapters/primitive";
 import { consentQuestion } from "../autonomy/consent";
-import { current, get, root, type Progress } from "../autonomy/state";
+import {
+  current,
+  get,
+  root,
+  type Context,
+  type Progress,
+} from "../autonomy/state";
 import { safeWebUrl } from "../autonomy/urls";
 import { config } from "../config";
 import { latestBooking } from "../mailbox/booking";
 import { mailbox, sameInbox } from "../mailbox/state";
-import { read, type DB, type Message } from "../store";
+import { read, update, type DB, type Message } from "../store";
 import { manualConfirmationStart, reservationSlot } from "./confirmed";
 import { affirmative } from "./reservation";
 import { matchesInbound, pairing } from "./tasks";
 
 type Candidate = { key: string; due: number; expires: number; body: string };
 type Ledger = DB & {
-  nudges?: { owner: string; entries: { key: string }[] };
+  nudges?: {
+    owner: string;
+    entries: {
+      key: string;
+      at: number;
+      state: "unconfirmed" | "accepted" | "dismissed";
+      dismissedAt?: number;
+    }[];
+    dismissals: string[];
+  };
   calReservations?: {
     claims: {
       slot: string;
@@ -291,7 +306,114 @@ function unresolvedCallback(db: Ledger, now: number) {
     db.nudges?.entries.some((e) => e.key === digest(key("callback", recorded)))
   )
     return;
-  return { id: key("callback", offer.id), at: matching ? recorded : at };
+  const id = key("callback", offer.id);
+  const entry = db.nudges?.entries.find((e) => e.key === digest(id));
+  if (entry?.state === "dismissed" || entry?.dismissedAt !== undefined) return;
+  return { id, at: matching ? recorded : at, report, owner, entry };
+}
+
+// Match a complete update, not a question, quote, conditional or reference
+// to another call. A bare "they" needs a reply to this exact conversation.
+function callbackUpdate(text: string, threaded: boolean) {
+  if (text.length > 300 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return false;
+  const phrase = text
+    .trim()
+    .toLowerCase()
+    .replaceAll("’", "'")
+    .replace(/ +/g, " ")
+    .replace(/[.!]$/, "")
+    .replace(
+      /^(?:hey |florence,? |just (?:an update|letting you know)[,:]? )/,
+      "",
+    )
+    .replace(/,? (?:thanks|thank you)$/, "");
+  return (
+    /^(?:the|my) (?:office|clinic|doctor's office) (?:already |just |finally )?called (?:(?:me|us) )?back$/.test(
+      phrase,
+    ) ||
+    /^(?:i|we) (?:already |just |finally )?(?:got|received) (?:a|the|my|our|that) call[ -]?back(?: from the (?:office|clinic))?$/.test(
+      phrase,
+    ) ||
+    /^(?:i|we) (?:(?:don't|do not) need|no longer need) (?:a|the|my|our|that|this) call[ -]?back(?: any ?more)?$/.test(
+      phrase,
+    ) ||
+    (threaded &&
+      /^they (?:already |just |finally )?called (?:me |us )?back$/.test(phrase))
+  );
+}
+
+export function handleCallbackUpdate(
+  text: string,
+  ctx: Context,
+): string | undefined {
+  const { sentAt, photonId: source } = ctx;
+  // Photon can encode an unthreaded message with a null or absent parent.
+  const parent = ctx.parentMessageId ?? undefined;
+  if (
+    ctx.by !== "photon" ||
+    !source ||
+    !photonId.test(source) ||
+    !sentAt ||
+    !iso.safeParse(sentAt).success ||
+    !callbackUpdate(text, !!parent)
+  )
+    return;
+  return optional(() =>
+    update((db: Ledger) => {
+      const now = Date.now(),
+        sent = Date.parse(sentAt);
+      const input = db.messages.findLast((m) => m.channel === "photon");
+      if (
+        !input ||
+        input.id !== source ||
+        input.privateKind ||
+        input.reactionTo ||
+        input.reactionSource ||
+        !iso.safeParse(input.at).success ||
+        !matchesInbound(db, text, ctx) ||
+        db.messages.some((m) => m.providerId === source) ||
+        !(
+          sent <= Date.parse(input.at) &&
+          Date.parse(input.at) <= now &&
+          now - sent < 5 * minute
+        )
+      )
+        return;
+      const attempt = unresolvedCallback(db, now);
+      if (
+        !attempt?.report ||
+        sent <= Date.parse(attempt.report.at) ||
+        now >= attempt.at + 2 * day
+      )
+        return;
+      const reminder = digest(attempt.id);
+      if (parent !== undefined && parent !== attempt.report.providerId) {
+        const nudge = db.messages.find((m) => m.id === "nudge_" + reminder);
+        if (
+          !attempt.entry ||
+          !nudge ||
+          !accepted(db, nudge) ||
+          nudge.providerId !== parent ||
+          !(Date.parse(nudge.at) <= sent)
+        )
+          return;
+      }
+
+      // Use the dispatcher's exact key under the same lock, preserving delivery
+      // history and the original site outcome even if a marker is added later.
+      const ledger = (db.nudges ??= {
+        owner: attempt.owner,
+        entries: [],
+        dismissals: [],
+      });
+      const token = digest(source);
+      if (ledger.dismissals.includes(token)) return;
+      ledger.dismissals.push(token);
+      if (attempt.entry) attempt.entry.dismissedAt = now;
+      else ledger.entries.push({ key: reminder, at: now, state: "dismissed" });
+      return "Thanks for the update. I’ll stop following up about that callback.";
+    }),
+  );
 }
 
 // Older code-based approvals predate parent IDs. Short replies and tapbacks

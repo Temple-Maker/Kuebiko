@@ -215,6 +215,139 @@ it("cancels by displayed position when the reminder numbers have gaps", async ()
     "canceled",
   ]);
 });
+
+const library = "I need to return the library books.";
+const refer = "Can you remind me about that in 30 minutes?";
+const two = "I still need to sort the mail and pack a lunch.";
+
+it("keeps the date supplied just before midnight when the user gives the clock just after", async () => {
+  vi.setSystemTime(Date.parse("2026-12-13T23:58:50-08:00"));
+  await message(library);
+  vi.setSystemTime(Date.parse("2026-12-13T23:59:00-08:00"));
+  const q = await message("Remind me about that tomorrow.");
+  expect(q.text).toContain("return the library books");
+  vi.setSystemTime(Date.parse("2026-12-14T00:01:00-08:00"));
+  await message("8 am", q.providerId);
+  expect(timers()).toMatchObject([
+    {
+      text: "return the library books",
+      due: Date.parse("2026-12-14T08:00:00-08:00"),
+    },
+  ]);
+});
+
+it.each([true, false])(
+  "uses the last signed activity, with a threaded reply %s",
+  async (threaded) => {
+    const previous = await message(library);
+    expect(timers()).toHaveLength(0);
+    // Even a different suggestion from Florence cannot replace the title.
+    update((db) => {
+      db.messages.at(-1)!.text = "How about a reminder to go shopping?";
+    });
+    vi.setSystemTime(clock + 40_000);
+    const id = randomUUID();
+    const parent = threaded ? previous.providerId : undefined;
+    const receipt = await message(refer, parent, Date.now(), id);
+    await message(refer, parent, Date.now(), id);
+    expect(receipt.text).toContain("return the library books");
+    expect(timers()).toMatchObject([
+      {
+        text: "return the library books",
+        due: clock + 1_840_000,
+        status: "scheduled",
+      },
+    ]);
+  },
+);
+
+it("asks only for the time and keeps the previous human task through the answer", async () => {
+  await message(library);
+  const q = await message("Remind me about that.");
+  expect(q.text).toBe("When should I remind you to return the library books?");
+  expect(timers()).toHaveLength(0);
+  vi.setSystemTime(clock + 60_000);
+  await message("In half an hour.", q.providerId);
+  expect(timers()).toMatchObject([
+    { text: "return the library books", due: clock + 1_860_000 },
+  ]);
+});
+
+it.each([
+  ["The second one.", "pack a lunch"],
+  ["Sort the mail.", "sort the mail"],
+])("waits for an unambiguous choice and accepts %s", async (answer, title) => {
+  await message(two);
+  const q = await message("Could you remind me to do that in 15 minutes?");
+  expect(q.text).toMatch(/sort the mail or pack a lunch\?/);
+  expect(timers()).toHaveLength(0);
+  vi.setSystemTime(clock + 30_000);
+  await message(answer, q.providerId);
+  expect(timers()).toMatchObject([{ text: title, due: clock + 900_000 }]);
+});
+
+it.each([
+  "wrong thread",
+  "private",
+  "changed sender",
+  "failed",
+  "unrelated",
+  "expired",
+  "approval",
+  "duplicate source",
+  "different channel",
+])("cannot borrow an activity after %s", async (kind) => {
+  const prev = await message(library);
+  if (kind === "unrelated") await message("My reminders");
+  update((db) => {
+    const original = db.messages[0],
+      reply = db.messages[1];
+    if (kind === "private") original.privateKind = "media";
+    if (kind === "changed sender")
+      original.photonOrigin!.personId = "someone-else";
+    if (kind === "failed") reply.failed = true;
+    if (kind === "approval")
+      db.approvals.push({ status: "pending" } as DB["approvals"][number]);
+    if (kind === "duplicate source") db.messages.unshift({ ...original });
+    if (kind === "different channel") original.channel = "console";
+  });
+  vi.setSystemTime(clock + (kind === "expired" ? 300_000 : 3000));
+  const q = await message(
+    refer,
+    kind === "wrong thread" ? "stale" : prev.providerId,
+  );
+  expect(q.text).not.toContain("library books");
+  expect(timers()).toHaveLength(0);
+});
+
+it.each([
+  "replaced activity",
+  "expired activity",
+  "changed question",
+  "private source",
+  "wrong parent",
+])(
+  "validates both exchanges before applying a contextual time after %s",
+  async (kind) => {
+    await message(library);
+    vi.setSystemTime(clock + 120_000);
+    const question = await message("Can you remind me about that?");
+    expect(question.text).toContain("library books");
+    update((db) => {
+      if (kind === "replaced activity")
+        db.messages[0].text = "I have to take out the trash.";
+      if (kind === "changed question")
+        db.messages.at(-1)!.text = "When should I remind you?";
+      if (kind === "private source") db.messages[0].privateKind = "media";
+    });
+    vi.setSystemTime(clock + (kind === "expired activity" ? 301_000 : 121_000));
+    await message(
+      "In 15 minutes.",
+      kind === "wrong parent" ? "unrelated" : question.providerId,
+    );
+    expect(timers()).toHaveLength(0);
+  },
+);
 it("never cancels a changed list or interprets a stray ordinal as authorization", async () => {
   await message("Remind me in 20 minutes to call the vet");
   await message("Remind me in 30 minutes to stretch");

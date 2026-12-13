@@ -1,6 +1,7 @@
 import { handleLocationText, locationContext } from "./location";
 import { handleProfileText } from "./profile";
 import { handleNudgeText } from "./proactive";
+import { handleCallbackUpdate } from "./followups";
 import { handleTaskText } from "./tasks";
 import { handleMachineText } from "./machine";
 import { handleContactText } from "./contacts";
@@ -20,6 +21,8 @@ export async function personal(text: string, ctx: Context) {
   if (!["photon", "web"].includes(ctx.by)) return;
   const offered = handleOfferText(text, ctx);
   if (offered !== undefined) return offered;
+  const callback = handleCallbackUpdate(text, ctx);
+  if (callback !== undefined) return callback;
   const place = handleLocationText(text, ctx);
   if (place !== undefined) return place;
   const profile = handleProfileText(text, ctx) ?? handleNudgeText(text, ctx);

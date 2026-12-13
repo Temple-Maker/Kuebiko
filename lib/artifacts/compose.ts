@@ -38,7 +38,8 @@ const kindOf = (text: string): Kind | undefined =>
     text,
   )
     ? "brief"
-    : /\b(?:one[ -]?page(?:r)?|1[ -]?page|pdf|handout|fact sheet|single.page|brief)\b/i.test(
+    // In “keep it brief” or “a brief answer”, brief describes the reply.
+    : /\b(?:one[ -]?page(?:r)?|1[ -]?page|pdf|handout|fact sheet|single[ -]page|(?:a|the|my|this|our) (?:short )?brief(?=$|[.:,?!]| (?:on|about|from|for|using|with|of|please)\b))\b/i.test(
           text,
         )
       ? "onepager"

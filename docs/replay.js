@@ -55,7 +55,7 @@ function render(rows, json) {
   );
   const line = json.slice(0, json.indexOf(r.trace)).split("\n").length;
   get("source").href =
-    "https://github.com/RyanZWhalen/kuebiko/blob/" +
+    "https://github.com/Temple-Maker/Kuebiko/blob/" +
     commit +
     "/evals/model.json#L" +
     line;
@@ -64,7 +64,7 @@ function render(rows, json) {
 }
 async function loadReplay() {
   const response = await fetch(
-    "https://raw.githubusercontent.com/RyanZWhalen/kuebiko/" +
+    "https://raw.githubusercontent.com/Temple-Maker/Kuebiko/" +
       commit +
       "/evals/model.json",
     { credentials: "omit" },

@@ -10,7 +10,10 @@ import { handleMailText } from "@/lib/mailbox";
 import { changeMailbox, mailbox } from "@/lib/mailbox/state";
 import { reservationSlot } from "@/lib/personal/confirmed";
 import { handleContactText } from "@/lib/personal/contacts";
-import { proactiveCandidates as candidates } from "@/lib/personal/followups";
+import {
+  handleCallbackUpdate,
+  proactiveCandidates as candidates,
+} from "@/lib/personal/followups";
 import { dispatchDueNudges } from "@/lib/personal/proactive";
 import { handleTaskText, pairing } from "@/lib/personal/tasks";
 import { read, update, type Message } from "@/lib/store";
@@ -675,6 +678,174 @@ it("rejects cross-pairing and superseded proposals, even with the previous claim
   };
   outbound(preview.text, { callbackOffer: offer });
   expect(candidates()).toEqual([]);
+});
+
+it.each([
+  ["The office called me back.", false],
+  ["I don’t need the callback anymore.", true],
+] as const)(
+  "closes only the verified callback follow-up for %s",
+  async (text, marked) => {
+    approvedCallback(marked ? "webhook" : "text", "uncertain");
+    const marker = { err: true, confirmed: false, at: iso(now) };
+    if (marked) save(config.dataDir, "clinic-callback.json", marker);
+    save(config.dataDir, "cal-confirmation.json", {
+      ...receipt,
+      start: iso(now + 8 * hour),
+    });
+    vi.setSystemTime(now + hour);
+    const before = candidates();
+    expect(before).toHaveLength(2);
+    const meeting = before.find((row) => /meeting/i.test(row.body));
+    expect(meeting).toBeDefined();
+    const reply = handleCallbackUpdate(text, inbound(text));
+    expect(reply).toMatch(/callback|follow[ -]?up/i);
+    expect(reply).not.toMatch(
+      /\b(?:I(?:’ve|'ve| have)? (?:verified|confirmed)|(?:request|appointment) (?:is |was )?confirmed)\b/i,
+    );
+    vi.setSystemTime(now + 4 * hour);
+    expect(candidates()).toEqual([meeting]);
+    const send = vi.fn(async () => true);
+    expect(await dispatchDueNudges(send)).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    const file = path.join(config.dataDir, "clinic-callback.json");
+    if (marked)
+      expect(fs.readFileSync(file, "utf8")).toBe(JSON.stringify(marker));
+    else expect(fs.existsSync(file)).toBe(false);
+  },
+);
+
+it("leaves questions, negation, unrelated calls and generic dismissals to other handlers", () => {
+  approvedCallback();
+  vi.setSystemTime(now + hour);
+  const pending = candidates();
+  expect(pending).toHaveLength(1);
+  for (const text of [
+    "The office hasn’t called me back.",
+    "Did the office call me back?",
+    "The office called me back?",
+    "Sam called me back.",
+    "Dismiss that follow-up.",
+    "Never mind.",
+  ]) {
+    expect(handleCallbackUpdate(text, inbound(text)), text).toBeUndefined();
+    expect(candidates(), text).toEqual(pending);
+  }
+});
+
+it("requires a fresh signed update from the same phone after the report", () => {
+  approvedCallback();
+  const pending = candidates();
+  expect(pending).toHaveLength(1);
+  const text = "The office called me back.";
+  function ignored(ctx: ReturnType<typeof inbound>) {
+    handleCallbackUpdate(text, ctx);
+    expect(candidates()).toEqual(pending);
+  }
+  vi.setSystemTime(now - 1);
+  const early = inbound(text);
+  vi.setSystemTime(now + 1);
+  ignored(early);
+  vi.setSystemTime(now + hour);
+  ignored({ ...inbound(text), by: "web" });
+  ignored(inbound(text, { channel: "console" }));
+  ignored(inbound(text, { photonOrigin: undefined }));
+  ignored(
+    inbound(text, {
+      photonOrigin: {
+        ...pin,
+        projectId,
+        personId: "other",
+        sentAt: iso(Date.now()),
+      },
+    }),
+  );
+  ignored(inbound("The office hasn't called me back."));
+  const stale = inbound(text);
+  vi.setSystemTime(Date.now() + 6 * minute);
+  ignored(stale);
+});
+
+it("cannot close an operator-only callback without a verified phone attempt", () => {
+  save(config.dataDir, "clinic-callback.json", {
+    err: true,
+    confirmed: false,
+    at: iso(now),
+  });
+  vi.setSystemTime(now + hour);
+  const pending = candidates();
+  expect(pending).toHaveLength(1);
+  const text = "The office called me back.";
+  handleCallbackUpdate(text, inbound(text));
+  expect(candidates()).toEqual(pending);
+});
+
+it("binds a short reply to this report once, even if its marker arrives later", () => {
+  const { dir, status } = approvedCallback();
+  const parentMessageId = read().messages.at(-1)!.providerId;
+  vi.setSystemTime(now + hour);
+  const text = "They just called me back!";
+  expect(handleCallbackUpdate(text, inbound(text))).toBeUndefined();
+  const explicit = "I got the callback.";
+  expect(
+    handleCallbackUpdate(explicit, {
+      ...inbound(explicit),
+      parentMessageId: "unrelated",
+    }),
+  ).toBeUndefined();
+  expect(candidates()).toHaveLength(1);
+  const ctx = { ...inbound(text), parentMessageId };
+  expect(handleCallbackUpdate(text, ctx)).toMatch(/callback/);
+  const closed = read();
+  expect(handleCallbackUpdate(text, ctx)).toBeUndefined();
+  expect(read()).toEqual(closed);
+  save(config.dataDir, "clinic-callback.json", {
+    err: true,
+    confirmed: false,
+    at: iso(Date.now()),
+  });
+  vi.setSystemTime(now + 6 * hour);
+  expect(candidates()).toEqual([]);
+  expect(fs.readFileSync(path.join(dir, "status.json"), "utf8")).toBe(
+    JSON.stringify(status),
+  );
+});
+
+it("treats a null Photon parent as unthreaded, requiring an explicit callback update", () => {
+  approvedCallback();
+  vi.setSystemTime(now + hour);
+  const unthreaded = (text: string) =>
+    handleCallbackUpdate(text, {
+      ...inbound(text),
+      ...JSON.parse('{"parentMessageId":null}'),
+    });
+  expect(unthreaded("They called me back.")).toBeUndefined();
+  expect(candidates()).toHaveLength(1);
+  expect(unthreaded("The clinic called me back.")).toMatch(/callback/);
+  expect(candidates()).toEqual([]);
+});
+
+it("accepts a reply to the exact delivered check without erasing its delivery", async () => {
+  approvedCallback();
+  vi.setSystemTime(now + 4 * hour);
+  const parentMessageId = randomUUID();
+  await dispatchDueNudges(async (text, id) => {
+    outbound(text, { id, providerId: parentMessageId });
+    return true;
+  });
+  vi.setSystemTime(now + 5 * hour);
+  const text = "I no longer need a call back.";
+  expect(
+    handleCallbackUpdate(text, { ...inbound(text), parentMessageId }),
+  ).toMatch(/callback/);
+  expect(candidates()).toEqual([]);
+  expect(read()).toMatchObject({
+    nudges: {
+      entries: [
+        { state: "accepted", at: now + 4 * hour, dismissedAt: Date.now() },
+      ],
+    },
+  });
 });
 
 async function draft() {

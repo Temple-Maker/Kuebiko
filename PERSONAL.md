@@ -4,6 +4,10 @@ One owner can use a paired private iMessage conversation or the protected web ch
 
 ## Talk normally
 
+Florence can ask for just the missing part. If she knows you want to check the laundry and asks when, “in 15 minutes” is enough. An immediate “actually, 20 minutes instead” can move a pending one-time reminder. If you change only the clock time, she keeps the same Pacific date. When several reminders match a cancellation, she asks which one you mean.
+
+Read receipts are on by default for new messages in the paired iMessage conversation. A read receipt means Florence saw the message. Wait for her separate confirmation before relying on a booking or submission.
+
 - “I prefer mornings. What should we do in Oakland if it rains?” Florence can answer directly or research current options. Planning a budget does not authorize spending.
 - For a free appointment, give Florence the provider and your preferred time, or ask for openings. You can choose an option in your own words. A configured Cal.com booking shows who will receive your details. A clear answer or 👍 on the current review starts a fresh price and slot check. Florence reports the provider’s result. The provider is authoritative for later changes.
 - Share a public form with what you want done. Florence can pause for a missing answer, take a side question and pick the task back up. Asking her to fill a form alone leaves it unsubmitted. Sign-in, required consent, verification or an uncertain price may stop a task. A callback request can have a receipt without a confirmed appointment.

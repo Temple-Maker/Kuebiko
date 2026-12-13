@@ -4,9 +4,9 @@
 
 **One line** — Florence helps parents of children with disabilities book visits, submit forms and catch duplicate therapy charges by text.
 
-**Repository** — [RyanZWhalen/kuebiko](https://github.com/RyanZWhalen/kuebiko)
+**Repository** — [Temple-Maker/Kuebiko](https://github.com/Temple-Maker/Kuebiko)
 
-**Public experience** — [Interactive playback of 36 recorded trials](https://ryanzwhalen.github.io/kuebiko/). The replay is read-only.
+**Public experience** — [Interactive playback of 36 recorded trials](https://temple-maker.github.io/Kuebiko/). The replay is read-only.
 
 **Live application** — [Protected conversation](https://bufing-pipeline-guarantees-measured.trycloudflare.com/) and [synthetic provider portal](https://bufing-pipeline-guarantees-measured.trycloudflare.com/portal). This temporary tunnel requires the host Mac to stay online. The presenter can open the private chat with the local Mac shortcut. Never paste the access link or a viewer token into a public submission.
 

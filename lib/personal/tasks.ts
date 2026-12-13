@@ -1,4 +1,8 @@
-import { reminderAnswer, reminderQuestion } from "./reminder-dialog";
+import {
+  reminderAnswer,
+  reminderQuestion,
+  reminderReference,
+} from "./reminder-dialog";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { active, current, get, type Context } from "../autonomy/state";
@@ -511,6 +515,7 @@ function previousReminder(
 // pending state. Reconstruct them under the same lock as the one change.
 // A number in ordinary conversation cannot select from a reminder list.
 function reminderTurn(text: string, ctx: Context) {
+  const reference = reminderReference(text);
   const question = reminderQuestion(text);
   const correction =
     /^(?:actually,? +(?:make (?:it|that) +)?|make (?:it|that) +|change (?:it|that) to +)(.+?)(?: +instead)?[.!]?$/i.exec(
@@ -527,13 +532,21 @@ function reminderTurn(text: string, ctx: Context) {
       .exec(text)?.[1]
       .toLowerCase();
   const snapshot = read().messages.filter((m) => m.channel === "photon");
-  const prior = snapshot.at(-3),
+  const statement = snapshot.at(-5),
+    prior = snapshot.at(-3),
     prompt = snapshot.at(-2);
   if (
+    !reference &&
     !question &&
     !move &&
     !(position && prompt?.text.startsWith("Which reminder should I cancel?")) &&
-    !(prior && prompt && reminderAnswer(prior.text, prompt.text, text))
+    !(
+      prior &&
+      prompt &&
+      (reminderAnswer(prior.text, prompt.text, text) ||
+        (statement &&
+          reminderAnswer(prior.text, prompt.text, text, statement.text)))
+    )
   )
     return;
   const stale =
@@ -551,8 +564,9 @@ function reminderTurn(text: string, ctx: Context) {
         !(sent <= now + 5000 && now - sent < 300000)
       )
         return stale;
-      if (question) return question;
+      if (question && !reference) return question;
       const turn = previousPhoneReply(db, ctx, sent, now);
+      if (reference && !turn) return reference.fallback;
       if (!turn)
         return move && !prompt?.text.startsWith("Reminder ")
           ? undefined
@@ -565,6 +579,13 @@ function reminderTurn(text: string, ctx: Context) {
         db.personal?.cancellations?.includes(source)
       )
         return stale;
+      if (reference) {
+        const detail = reference.resolve(request.text);
+        if (!detail) return reference.fallback;
+        if ("question" in detail) return detail.question;
+        db.personal ??= { reminders: list, tasks: [] };
+        return storeReminder(list, owner, source, detail, sent, now);
+      }
       if (
         position &&
         reply.text.startsWith("Which reminder should I cancel?")
@@ -633,18 +654,48 @@ function reminderTurn(text: string, ctx: Context) {
         r.changedBy = source;
         return reminderReceipt(r, n);
       }
-      const plan = reminderAnswer(request.text, reply.text, text);
+      let plan = reminderAnswer(request.text, reply.text, text);
+      if (!plan && reminderReference(request.text)) {
+        // Recheck both links when a contextual request needed a time or a
+        // choice. Only the original user statement can supply the title.
+        const previous = {
+          ...db,
+          messages: db.messages.slice(0, db.messages.indexOf(request) + 1),
+        };
+        const sentAt = request.photonOrigin!.sentAt;
+        const earlier = previousPhoneReply(
+          previous,
+          { by: "photon", photonId: request.id, sentAt },
+          Date.parse(sentAt),
+          now,
+        );
+        if (
+          earlier &&
+          db.messages.filter(m => m.id === earlier.request.id).length === 1 &&
+          db.messages.filter(m => m.providerId === earlier.reply.providerId).length === 1
+        )
+          plan = reminderAnswer(
+            request.text,
+            reply.text,
+            text,
+            earlier.request.text,
+          );
+      }
       if (
         !plan ||
         !singleLine(plan.title) ||
         list.some((r) => r.source === digest(request.id))
       )
         return stale;
-      const anchor = request.text
-        .toLowerCase()
-        .includes(plan.start.toLowerCase())
-        ? Date.parse(request.photonOrigin!.sentAt)
-        : sent;
+      // A reply supplying only a clock must not shift “tomorrow” across
+      // midnight. Relative delays still use the turn that supplied them.
+      const original = request.text.toLowerCase();
+      const date = /^(today|tomorrow) at /i.exec(plan.start)?.[1].toLowerCase();
+      const anchor =
+        original.includes(plan.start.toLowerCase()) ||
+        (date && original.includes(date))
+          ? Date.parse(request.photonOrigin!.sentAt)
+          : sent;
       db.personal ??= { reminders: list, tasks: [] };
       return storeReminder(list, owner, source, plan, anchor, now);
     });

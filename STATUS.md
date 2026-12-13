@@ -101,3 +101,13 @@ A parent can clarify a reminder in a second message, change the time while keepi
 Read receipts start when Florence accepts a message from the paired iMessage conversation. Tests cover duplicate events, stale messages and receipt failures. A read receipt is separate from proof that a chore succeeded. The next check is whether Messages displays it on the phone.
 
 The callback follow-up can now use a verified but unresolved submission. It never submits a second request. Public opening hours have separate sources from appointment availability.
+
+## 14:45 · Corrections and follow-through
+
+The fresh phone rehearsal received one signed threaded reply and verified the change in an offline replica. Only the phone field changed. Name, email and comments stayed blank, SMS stayed unchecked and nothing was submitted. The real callback attempt still has no confirmed receipt or field-specific diagnosis.
+
+An unresolved callback can now be closed by a clear update from the same parent. A reminder can use an activity the parent just stated. A reminder with two possible tasks asks which one. These changes were checked with synthetic phone messages.
+
+## 14:48 · Repository transfer
+
+The public project moved to [Temple-Maker/Kuebiko](https://github.com/Temple-Maker/Kuebiko) with its commit history intact. The [recorded demo](https://temple-maker.github.io/Kuebiko/) uses the same 36 trials. The pinned file from the new owner matched the original byte for byte.

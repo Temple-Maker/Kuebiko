@@ -7,7 +7,7 @@ The family, portal and payments are synthetic. This script shows expected behavi
 ## Before sharing your screen
 
 - Use the seeded Bell family with `PORTAL_TRAP=both` and $45 or more left in today’s budget.
-- On Mac, run `bash 'Open Kuebiko.command'` from the repo root to open the running app. Preload the [recorded replay](https://ryanzwhalen.github.io/kuebiko/) while online.
+- On Mac, run `bash 'Open Kuebiko.command'` from the repo root to open the running app. Preload the [recorded replay](https://temple-maker.github.io/Kuebiko/) while online.
 - For first-time Photon pairing, run `bash 'Pair Test Phone.command'` from the repo root. Send the copied text once by direct iMessage from the test account to the assigned Photon line. Wait for a status reply. Keep pairing text and access links private.
 - After rehearsal, wait for the chore to end. Send `start new demo` for a fresh statement. History, lessons and today’s spending carry over.
 

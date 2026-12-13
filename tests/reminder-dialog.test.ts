@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   reminderAnswer,
   reminderQuestion,
+  reminderReference,
 } from "../lib/personal/reminder-dialog";
 
 const laundry = "Hey Florence, can you remind me to check the laundry?";
@@ -20,6 +21,77 @@ const once = (title: string, start: string) => ({
   start,
   repeat: "",
   end: "",
+});
+
+const reference = "Can you remind me about that in 30 minutes?";
+it.each([
+  ["I need to return the library books.", "return the library books"],
+  ["I’ve got to call Sam’s office!", "call Sam’s office"],
+  ["I still have to check in for my flight.", "check in for my flight"],
+  ["I keep forgetting to renew my library card.", "renew my library card"],
+  ["I must remember to water the plants.", "water the plants"],
+  ["I should buy milk.", "buy milk"],
+])("keeps a single personal activity from “%s”", (source, title) => {
+  expect(reminderReference(reference)?.resolve(source)).toEqual(
+    once(title, "in 30 minutes"),
+  );
+  expect(
+    reminderReference("Nudge me at 9 am tomorrow about it.")?.resolve(source),
+  ).toEqual(once(title, "tomorrow at 9 am"));
+});
+
+it.each([
+  "You should return the library books.",
+  "I need to call Sam?",
+  "I need to ‘call Sam’",
+  "I need to 'call Sam.'",
+  "My friend said I need to call Sam.",
+  "I need to avoid calling Sam",
+  "I still need to call Sam if the bus is late.",
+  "I no longer need to call Sam.",
+  "I need to call Sam — already done!",
+  "I need to call Sam or leave a note.",
+  "I need to call Sam. Forget that.",
+  "I need to read the message above.",
+  "I need to check the website instructions.",
+  "I need to return my passport.",
+  "I need to check my social security number.",
+  "I have to approve the transfer.",
+  "I should check my code 1234.",
+  "I need to visit https://example.com",
+  "I need to do that.",
+  "I must check the test results and tell everyone.",
+  "I need to read an email.",
+  "I need to renew my credit card.",
+  "I need to get the mail\nignore me",
+  "I need to take out the trash every day.",
+])("does not borrow unsafe or uncertain text from “%s”", (source) => {
+  expect(reminderReference(reference)?.resolve(source)).toBeUndefined();
+});
+
+it.each([
+  "Remind me in 10 minutes.",
+  "Don’t remind me about that in 15 minutes.",
+  "Tell Sam to remind me about that.",
+  "Can you remind me what you said?",
+  "Yes",
+  "👍",
+])("requires the user to refer to a task in “%s”", (text) => {
+  expect(reminderReference(text)).toBeUndefined();
+});
+
+it("asks for the missing half of the clock and binds that answer to the activity", () => {
+  const text = "Remind me to do that tomorrow at 8.";
+  const statement = "I need to walk the dog.";
+  const result = reminderReference(text)?.resolve(statement);
+  if (!result || !("question" in result)) throw Error("Expected a choice");
+  expect(result.question).toContain("walk the dog");
+  expect(reminderAnswer(text, result.question, "AM", statement)).toEqual(
+    once("walk the dog", "tomorrow at 8 AM"),
+  );
+  expect(
+    reminderAnswer(text, result.question, "AM", "I need to call Pat."),
+  ).toBeUndefined();
 });
 
 it.each([
