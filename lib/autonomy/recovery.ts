@@ -173,7 +173,7 @@ export function mismatchedSlot(reply: string, schedules: string[]) {
 const nextStep =
   "Compare the evidence to each hard requirement. If a preference fails, immediately verify a promising named lead or use find_matches with the failed condition as a filter. Keep the original limit and quantity. Do not offer or ask to keep looking when the user already asked you to find a solution. If evidence is incomplete, target the missing fact on a primary source. Stop when solved or limited by the user.";
 const checkMatch =
-  "This is candidate discovery. Check which requirements the cited pages actually establish for the SAME candidate. For missing or secondary evidence, verify the strongest candidate by name on its official page. Never infer a price from hours or a ticket policy from a shop. If all requirements have direct evidence, answer now.";
+  "This is candidate discovery. Check which requirements the cited pages actually establish for the SAME candidate. For missing or secondary evidence, verify the strongest candidate by name on its official page. Never infer a price from hours or a ticket policy from a shop. Answer when direct evidence settles the requirements and no material dispute remains.";
 
 // One turn can afford three read-only observations and a final decision. A
 // repeated call is skipped unless the first attempt failed temporarily.
@@ -190,12 +190,12 @@ export class ReadAttempts {
   foundCandidates = false;
 
   constructor(request: string) {
-    this.remaining =
-      /\b(?:do(?:n['’]t| not) (?:retry|(?:search|check|try) again)|no (?:more searches|retr(?:y|ies))|(?:just|only) once|(?:just|only|at most) (?:one|1) (?:search|lookup|attempt|try)|ask (?:me )?before (?:trying|retrying|searching))\b/i.test(
-        request,
-      )
-        ? 1
-        : 3;
+    const once =
+      /\b(?:do(?:n['’]t| not) (?:retry|(?:search|check|try) again|cross[ -]?check|double[ -]?check)|no (?:more searches|retr(?:y|ies)|second (?:opinion|source|search|lookup))|(?:just|only|search|check) once|ask (?:me )?before (?:trying|retrying|searching))\b/i;
+    const cap = /\b(?:(?:just|only|at most|up to|no more than|limit (?:it )?to|use) (?:a )?(one|1|single|two|2) (?:web )?(?:search(?:es)?|lookups?|sources?|attempts?|try|tries)|(one|1|two|2) (?:web )?(?:search(?:es)?|lookups?|sources?|attempts?|try|tries) (?:only|max(?:imum)?|at most))\b/gi;
+    this.remaining = once.test(request) ? 1 : 3;
+    for (const m of request.matchAll(cap))
+      this.remaining = Math.min(this.remaining, /^(?:two|2)$/i.test(m[1] || m[2]) ? 2 : 1);
   }
 
   get done() {

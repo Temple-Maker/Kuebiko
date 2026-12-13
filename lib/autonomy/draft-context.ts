@@ -1,3 +1,4 @@
+import { isReminderListReply } from "../personal/reminder-list";
 import { z } from "zod";
 import { isLocationText } from "../personal/location";
 import { read, type Message } from "../store";
@@ -209,6 +210,7 @@ function collect(turns: Message[]): Turn[] | undefined {
     if (prior && Date.parse(row.at) < Date.parse(prior.at)) return;
     const content = row.text.normalize("NFKC").replaceAll("*", "");
     if (
+      (row.direction === "out" && isReminderListReply(row.text)) ||
       privateText.some((pattern) => pattern.test(content)) ||
       isLocationText(content)
     )

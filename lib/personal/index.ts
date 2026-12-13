@@ -1,3 +1,4 @@
+import { handleProviderDirectory } from "./provider-directory";
 import { handleLocationText, locationContext } from "./location";
 import { handleProfileText } from "./profile";
 import { handleNudgeText } from "./proactive";
@@ -28,6 +29,8 @@ export async function personal(text: string, ctx: Context) {
   if (callback !== undefined) return callback;
   const place = handleLocationText(text, ctx);
   if (place !== undefined) return place;
+  const provider = await handleProviderDirectory(text, ctx);
+  if (provider !== undefined) return provider;
   const profile = handleProfileText(text, ctx) ?? handleNudgeText(text, ctx);
   if (profile !== undefined) return profile;
   const task = await handleTaskText(text, ctx);

@@ -1,3 +1,4 @@
+import { isReminderListReply } from "../personal/reminder-list";
 import { documentRequest } from "../artifacts/compose";
 import {
   draftContext,
@@ -26,7 +27,8 @@ import {
   handleScheduleTool,
 } from "../personal/tasks";
 import { researchForAgent } from "../personal/research";
-import { overBudget, planSearch } from "./search";
+import { overBudget } from "./search";
+import { EvidenceReview } from "./evidence";
 import {
   askCity,
   checkWeather,
@@ -328,6 +330,7 @@ function history(text: string, ctx: Context): Turn[] {
     remaining--;
     if (
       secret.test(m.text) ||
+      (m.direction === "out" && isReminderListReply(m.text)) ||
       privateText.test(m.text) ||
       isLocationText(m.text)
     )
@@ -536,6 +539,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   const schedules: string[] = [];
   const providers: string[] = [];
   const reports: { query: string; text: string }[] = [];
+  const evidence = new EvidenceReview();
   let requested: string[] = [];
   let options = reminderTurn
     ? [reminderTool]
@@ -545,17 +549,25 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   if (forecast) options = [weatherTool];
   try {
     for (let i = 0; i < 5; i++) {
-      const retry = (attempts.retrySearch || seekMatch) && options.length > 0;
+      const retry =
+        ((!evidence.comparing && attempts.retrySearch) || seekMatch) &&
+        options.length > 0;
       const rejected = seekMatch ? filters : undefined;
       seekMatch = false;
-      const allowed = retry
+      const reads = retry
         ? options.filter((t) => t.name === "research")
         : options;
+      const allowed = evidence.tools(reads, retry);
+      const weighing = evidence.comparing && !retry;
+      const guide = evidence.guidance(
+        reads.some((t) => t.name === "research"),
+        weighing,
+      );
       const choice = await think(
-        system + "\n" + attempts.hint,
+        system + "\n" + attempts.hint + (guide ? "\n" + guide : ""),
         input,
         allowed,
-        retry || (!!forecast && i > 0),
+        retry || weighing || (!!forecast && i > 0),
       );
       const { call, args: a } = choice;
       if (call && !allowed.some((t) => t.name === call.name))
@@ -569,7 +581,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         },
         session,
       );
-      if (!call) {
+      if (!call || call.name === "weigh_sources") {
         if (forecast) {
           if (/\b(?:which|what|where)\b.*\b(?:city|town|area|location|checking|forecast|based|located)\b.*\?/i.test(choice.text))
             return askCity;
@@ -579,7 +591,11 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         }
         if (reminderTurn)
           return "I haven’t set a reminder yet. What should I remind you about, when, and how often?";
-        const prose = choice.text
+        const draft = evidence.comparing
+          ? call && evidence.answer(a)
+          : choice.text;
+        if (evidence.comparing && !draft) break;
+        const prose = (draft || "")
           .replace(/https?:\/\/\S+/gi, "")
           .trim()
           .slice(0, 1800);
@@ -613,7 +629,10 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           return (hours ? [hours.text, ...schedules] : schedules).join("\n\n");
         }
         if (priceConflict) return [priceConflict, ...links].join("\n");
-        if (consulted && i < 3 && attempts.reconsider(prose)) continue;
+        const unsupported = evidence.fallback(prose);
+        if (unsupported) return schedules.length ? schedules.join("\n\n") : unsupported;
+        if (consulted && !evidence.comparing && i < 3 && attempts.reconsider(prose))
+          continue;
         if (!prose)
           return attempts.best || last || "Could you tell me a little more?";
         return [
@@ -659,7 +678,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           break;
         case "research": {
           findingOption ||= a.goal === "find_option";
-          const { mode, question, cap } = planSearch(
+          const { mode, question, cap } = evidence.plan(
             a,
             input,
             lastChecked,
@@ -674,8 +693,14 @@ export async function converse(text: string, ctx: Context): Promise<string> {
             question,
             async () => {
               const observation = await researchForAgent(question, mode);
-              if (mode === "verify" && observation.status === "verified")
+              if (mode === "verify" && observation.status === "verified") {
                 reports.push({ query: question, text: observation.text });
+                if (
+                  !isLocationText(observation.text) &&
+                  !unsupportedReceipt(observation.text, text)
+                )
+                  evidence.observe(observation.text);
+              }
               return observation;
             },
             mode,
@@ -847,6 +872,8 @@ export async function converse(text: string, ctx: Context): Promise<string> {
     if (pendingAction)
       return "I couldn’t verify the outcome. Please check whether it went through before trying again.";
   }
+  const comparison = evidence.fallback();
+  if (comparison) return schedules.length ? schedules.join("\n\n") : comparison;
   if (attempts.foundCandidates && !attempts.best)
     return "I found possible matches but couldn’t verify that any meet all your requirements.";
   return (

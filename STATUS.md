@@ -153,3 +153,9 @@ The phone list drops a lone record number. A follow-up about the other items can
 Florence replies with the recommendations in one message. Public sources stay with that answer. A follow-up asking for links uses the same sources without another search, and a reply to an older answer selects that answer’s sources. Links requested up front can appear with the answer. The web chat shows approved sources as short domain links.
 
 A live planner with fictional restaurant evidence produced two short recommendations. The signed test conversation used a simulated phone provider. Tests also cover preserving meaningful query parameters, removing tracking values, preventing duplicate replies and rejecting an unrelated thread. No test result was sent to a real phone.
+
+## 15:50 · Provider lookup, source checks and reminder recall
+
+Florence can look for a public physical therapy practice by city before the user has chosen a clinic. Only the service and a recognized city and state from a local US Census Gazetteer go into that search. A matching, cited practice page is a lead. No availability, contact, insurance acceptance or booking is inferred. If no page passes the checks, Florence offers the professional association’s directory. General public search still blocks health information. Signed webhook and web chat tests use simulated search and delivery.
+
+The planner can seek a second source for a specific observation within the same search allowance. A comparison needs evidence from separate publishers. Reminder history is available to the paired owner and excluded from later writing and planning context. A real phone cancellation stopped a repeating reminder after two delivered alerts, with no manual intervention or third alert.

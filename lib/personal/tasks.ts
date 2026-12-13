@@ -1,6 +1,6 @@
 import { cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
 import { reminderCancellationRequest, requestAfterCourtesy } from "./request-language";
-import { requestedList } from "./reminder-list";
+import { requestedList, requestedReminderHistory } from "./reminder-list";
 import { reminderOpening, reminderTime } from "./reminder-language";
 import {
   reminderAnswer,
@@ -114,10 +114,18 @@ export async function handleTaskText(
 ): Promise<string | undefined> {
   const list = requestedList(text);
   if (list) return runTaskCommand(list, context, text);
+  const earlier = earlierItems.test(requestAfterCourtesy(text));
+  const history = requestedReminderHistory(text);
+  if (history && !earlier)
+    return reminderHistory(text, context, history);
   if (context.by === "photon" && context.photonId && !config.photon.mock) {
-    if (earlierItems.test(requestAfterCourtesy(text))) {
-      const history = earlierReminders(text, context);
-      if (history !== undefined) return history;
+    if (earlier) {
+      const reply = earlierReminders(text, context);
+      if (reply !== undefined) return reply;
+      // “My past reminders” can stand alone. Never use a mismatched reply
+      // link or a vague “the others” to open the archive.
+      if (history && context.parentMessageId === undefined && /\bmy\b/i.test(text))
+        return reminderHistory(text, context, history);
     }
     const continuation = reminderTurn(text, context);
     if (continuation !== undefined) return continuation;
@@ -470,6 +478,62 @@ function reminderList(
 
 const earlierItems =
   /^(?:what (?:were|are|happened to)|where are|show me) (?:the |my |those )?(?:others|(?:other|previous|past|earlier)(?: (?:one|two|three|four|five|\d+))?(?: (?:ones|items|reminders))?)(?: on (?:my|the) list)?[?!.]*$/i;
+
+// Read the ledger, not past chat turns. A series is one reminder even if
+// several alerts were sent. Creation times distinguish repeated requests
+// with the same title, and never double as cancellation numbers.
+function reminderHistory(
+  text: string,
+  ctx: Context,
+  scope: NonNullable<ReturnType<typeof requestedReminderHistory>>,
+) {
+  if (ctx.by !== "photon" || config.photon.mock)
+    return "You can check your reminder history from your paired phone.";
+  const db: Ledger = read();
+  const owner = pairing(db);
+  const request = db.messages.findLast((m) => m.channel === "photon");
+  const sent = Date.parse(ctx.sentAt ?? "");
+  const age = Date.now() - sent;
+  if (
+    !owner ||
+    !request ||
+    request.id !== ctx.photonId ||
+    request.privateKind ||
+    !matchesInbound(db, text, ctx) ||
+    !timestamp.safeParse(ctx.sentAt).success ||
+    !(age >= -5000 && age < 300_000)
+  )
+    return "I couldn’t verify that request from your paired phone.";
+
+  const items = (db.personal?.reminders ?? []).filter((r) => {
+    if (r.owner !== owner || r.createdAt > sent) return false;
+    if (scope === "canceled") return r.status === "canceled";
+    return scope === "all" || r.status !== "scheduled";
+  });
+  if (!items.length)
+    return scope === "all"
+      ? "I don’t have any reminders on record for this phone."
+      : `You have no ${scope} reminders.`;
+
+  const active = items.filter((r) => r.status === "scheduled").length;
+  const summary =
+    scope === "all"
+      ? `${items.length} total, ${active} active`
+      : `${items.length} ${scope}`;
+  const rows = items.map((r) => {
+    if (r.status === "scheduled")
+      return `• Active · ${r.text} · next ${reminderTiming(r)}`;
+    const state = {
+      accepted: "Sent",
+      canceled: "Canceled",
+      expired: "Expired",
+      unconfirmed: "Delivery unconfirmed",
+    }[r.status];
+    const repeat = r.repeat ? " · " + r.repeat.label : "";
+    return `• ${state} · ${r.text}${repeat} · set ${pacific.format(r.createdAt)}`;
+  });
+  return [`Reminder history · ${summary}`, ...rows].join("\n");
+}
 
 // An "other items" question has no authority to change anything. Only use
 // the same person's recent, verified list. Don't search unrelated history.
