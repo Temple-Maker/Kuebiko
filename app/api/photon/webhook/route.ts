@@ -1,0 +1,16 @@
+// Photon inbound: "pay the electric bill", "yes 3fa9c1", "status".
+import { config } from "@/lib/config";
+import { verifyStandardWebhook } from "@/lib/adapters/webhooks";
+import { recordPhotonInbound, sendPhoton, type PhotonEvent } from "@/lib/adapters/photon";
+import { handleInboundText } from "@/lib/inbound";
+
+export const runtime = "nodejs";
+
+export async function POST(req: Request) {
+  const raw = await req.text();
+  if (!config.photon.mock && !verifyStandardWebhook(config.photon.webhookSecret, req.headers, raw))
+    return new Response("bad signature", { status: 401 });
+  const text = recordPhotonInbound(JSON.parse(raw) as PhotonEvent);
+  if (text) await sendPhoton(await handleInboundText(text, "photon"));
+  return Response.json({ ok: true });
+}
