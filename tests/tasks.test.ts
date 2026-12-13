@@ -278,6 +278,81 @@ it.each<[string, number]>([
   expect(send).toHaveBeenCalledTimes(count);
 });
 
+it.each([
+  "Could you remind me to water my plants every two minutes, three times total?",
+  "Remind me every 2 minutes for three times to water my plants",
+  "Please remind me to water my plants in 2 minutes and then every 2 minutes for a total of 3 times",
+])("honors the complete bounded request “%s”", async (text) => {
+  expect(await phone(text)).toMatch(/3 remaining/);
+  for (const n of [2, 4, 6]) expect(await poll(start + n * minute)).toBe(1);
+  expect(await poll(start + 8 * minute)).toBe(0);
+  expect(send.mock.calls.map(([body]) => body)).toEqual(
+    Array(3).fill("Reminder · water my plants"),
+  );
+});
+
+it.each([
+  [
+    "I have to drop off the keys. Can you remind me in 10 minutes?",
+    "drop off the keys",
+    "in 10 minutes",
+    "12:10",
+  ],
+  [
+    "I’ve got to call the vet — nudge me tomorrow at 9 am.",
+    "call the vet",
+    "tomorrow at 9 am",
+    "9:00",
+  ],
+])(
+  "accepts a complete activity given before the request in “%s”",
+  async (text, title, when, clock) => {
+    const reply = await schedule(text, inbound(text), {
+      title,
+      start: when,
+      repeat: "",
+      end: "",
+    });
+    expect(reply).toContain(title);
+    expect(reply).toContain(clock);
+  },
+);
+
+it("accepts a planner-selected weekday schedule through Friday inclusive", async () => {
+  const text =
+    "I’d like a reminder to stretch every weekday at 9 am until Friday.";
+  expect(
+    await schedule(text, inbound(text), {
+      title: "stretch",
+      start: "",
+      repeat: "every weekday at 9 am",
+      end: "until Friday",
+    }),
+  ).toMatch(/Friday|Dec 18/);
+  const day = 24 * 60 * minute;
+  const monday = Date.parse("2026-12-14T09:00:00-08:00");
+  for (let i = 0; i < 5; i++) expect(await poll(monday + i * day)).toBe(1);
+  expect(await poll(monday + 7 * day)).toBe(0);
+});
+
+it("does not accept a partial activity, an omitted limit or quoted instructions", async () => {
+  for (const text of [
+    "Hey Florence, can I get a reminder to stretch outside in ten minutes?",
+    "Set a recurring reminder to stretch in ten minutes",
+    "Can I get a reminder to stretch in ten minutes, three times?",
+    "A friend asked me to remind me to stretch in ten minutes",
+    "Remind me in ten minutes to stretch and book a visit",
+  ]) {
+    await schedule(text, inbound(text), {
+      title: "stretch",
+      start: "in ten minutes",
+      repeat: "",
+      end: "",
+    });
+    expect(await web("My reminders")).toMatch(/No pending/);
+  }
+});
+
 it.each(["false", "throw"])("stops on uncertainty (%s)", async (result) => {
   await phone(stretch);
   if (result === "false") send.mockResolvedValueOnce(false);

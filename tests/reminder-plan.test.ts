@@ -34,7 +34,24 @@ it("asks the model for four literal pieces of a single current request", () => {
 
 it.each([
   [water, first],
+  [water + ". Thanks!", first],
   [recurring, { ...first, repeat: "every 2 minutes" }],
+  [
+    "I have to drop off the keys. Can you remind me in 10 minutes?",
+    once("drop off the keys", "in 10 minutes"),
+  ],
+  [
+    "I’ve got to call the vet — nudge me tomorrow at 9 am.",
+    once("call the vet", "tomorrow at 9 am"),
+  ],
+  [
+    "In 10 minutes remind me to check the oven.",
+    once("check the oven", "In 10 minutes"),
+  ],
+  [
+    "Can you set a reminder for me to call home in an hour?",
+    once("call home", "in an hour"),
+  ],
   [
     "Could you ping me to read in half an hour?",
     once("read", "in half an hour"),
@@ -116,6 +133,9 @@ it.each([
 
 it.each([
   { ...first, title: "feed the cat" },
+  { ...first, title: "water" },
+  { ...first, title: "my plants" },
+  { ...first, title: "set a reminder to water my plants" },
   { ...first, title: "Water my plants" },
   { ...first, title: " water my plants" },
   { ...first, title: "" },
@@ -138,7 +158,22 @@ it.each([
   ["Remind me to rest in 1.2 minutes", once("rest", "2 minutes")],
   ["Remind me to rest in -2 minutes", once("rest", "2 minutes")],
   ["Remind me to rest at 9:30 am", once("rest", "at 9")],
+  [
+    "Tomorrow at 9 am, remind me to rest in 2 minutes",
+    once("rest", "in 2 minutes"),
+  ],
+  ["In 10 minutes remind me to rest at noon", once("rest", "at noon")],
   ["Remind me to restart in 2 minutes", once("rest", "in 2 minutes")],
+  ["Remind me to call the vet in 2 minutes", once("call", "in 2 minutes")],
+  ["Remind me to call the vet in 2 minutes", once("the vet", "in 2 minutes")],
+  [
+    "I have to drop off the keys. Can you remind me in 10 minutes?",
+    once("drop off", "in 10 minutes"),
+  ],
+  ["Set a daily reminder to call home at noon", once("call home", "at noon")],
+  [recurring, first],
+  [recurring, { ...first, start: "", repeat: "every 2 minutes" }],
+  [recurring + " for 3 times", { ...first, repeat: "every 2 minutes" }],
   [
     "Remind me to rest every weekday at 9 am",
     {

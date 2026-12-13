@@ -1,3 +1,4 @@
+import { consumeRehearsal } from "@/lib/adapters/field-rehearsal";
 import { handleReaction } from "@/lib/adapters/reaction-handler";
 // Photon inbound: "pay the electric bill", "yes 3fa9c1", "status".
 import { config } from "@/lib/config";
@@ -25,6 +26,15 @@ export async function POST(req: Request) {
   }
   if (!payload || typeof payload !== "object")
     return new Response("invalid event", { status: 400 });
+  // The optional, one-use rehearsal never records the correction as chat.
+  // Only the exact signed reply to its dedicated simulation qualifies.
+  if (
+    await consumeRehearsal(payload, async (digits) => {
+      const { applyReplica } = await import("@/lib/autonomy/field-copy");
+      return applyReplica(digits);
+    })
+  )
+    return Response.json({ ok: true });
   const replyKey = "reply-" + req.headers.get("webhook-id");
   const rich = process.env.KUEBIKO_RICH_MESSAGES === "1";
   const content = payload.data?.object?.content;

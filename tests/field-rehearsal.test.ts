@@ -1,0 +1,387 @@
+import { createHash, createHmac } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, expect, it, vi } from "vitest";
+import { consumeRehearsal } from "@/lib/adapters/field-rehearsal";
+import { config } from "@/lib/config";
+import { pairing } from "@/lib/personal/tasks";
+import { read, update } from "@/lib/store";
+
+const pin = { personId: "person", senderId: "agent", spaceId: "direct" };
+const projectId = "project";
+const parent = "rehearsal-prompt";
+const messageId = "private-reply-id";
+const messageHash = createHash("sha256").update(messageId).digest("hex");
+const at = (offset = 0) => new Date(Date.now() + offset).toISOString();
+const file = (name: string) =>
+  path.join(config.dataDir, "field-rehearsal", name);
+const stored = (name: string) =>
+  JSON.parse(fs.readFileSync(file(name), "utf8"));
+const apply = vi.fn<(digits: string) => Promise<boolean>>();
+
+function target(patch: Record<string, unknown> = {}) {
+  fs.mkdirSync(file(""), { recursive: true, mode: 0o700 });
+  const createdAt = Date.now() - 600_000;
+  fs.writeFileSync(
+    file("target.json"),
+    JSON.stringify({
+      parent,
+      owner: pairing(read()),
+      createdAt,
+      expiresAt: createdAt + 3_600_000,
+      ...patch,
+    }),
+    { mode: 0o600 },
+  );
+}
+
+function event(patch: Record<string, unknown> = {}) {
+  return {
+    type: "message.received",
+    data: {
+      projectId,
+      object: {
+        id: messageId,
+        parentMessageId: parent,
+        projectId,
+        platform: "imessage",
+        status: "received",
+        deletedAt: null,
+        createdAt: at(-500),
+        timestamps: { receivedAt: at(-600) },
+        space: {
+          id: pin.spaceId,
+          kind: "direct",
+          participantIds: [pin.senderId, pin.personId],
+        },
+        sentBy: { id: pin.personId, kind: "human" },
+        receivedBy: { id: pin.senderId, kind: "agent" },
+        content: { type: "text", format: "plain", text: "(202) 555-0100" },
+        ...patch,
+      },
+    },
+  };
+}
+
+beforeEach(() => {
+  const { photon, dataDir } = config;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "field-rehearsal-"));
+  config.dataDir = dir;
+  config.photon = {
+    projectId,
+    spaceId: pin.spaceId,
+    mock: false,
+    webhookSecret: "synthetic",
+    apiKey: "synthetic",
+  };
+  vi.stubEnv("PHOTON_SENDER_ID", pin.senderId);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-13T20:00:00Z"));
+  const network = vi.fn().mockRejectedValue(Error("offline"));
+  vi.stubGlobal("fetch", network);
+  apply.mockReset().mockResolvedValue(true);
+  update((db) => {
+    db.photonSpace = pin;
+  });
+  const ledger = path.join(dir, "db.json");
+  const before = fs.readFileSync(ledger, "utf8");
+  return () => {
+    const after = fs.readFileSync(ledger, "utf8");
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    Object.assign(config, { photon, dataDir });
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(network).not.toHaveBeenCalled();
+    expect(after).toBe(before);
+  };
+});
+
+async function ignored(payload: unknown) {
+  expect(await consumeRehearsal(payload, apply)).toBe(true);
+  expect(apply).not.toHaveBeenCalled();
+  expect(fs.readdirSync(file(""))).toEqual(["target.json"]);
+}
+
+it("stays off without a target and leaves unrelated or unthreaded traffic alone", async () => {
+  expect(await consumeRehearsal(event(), apply)).toBe(false);
+  expect(fs.existsSync(file(""))).toBe(false);
+  target();
+  for (const payload of [
+    null,
+    {},
+    event({ parentMessageId: undefined }),
+    event({ parentMessageId: "other" }),
+    event({ parentMessageId: parent + " " }),
+  ])
+    expect(await consumeRehearsal(payload, apply)).toBe(false);
+  expect(apply).not.toHaveBeenCalled();
+  expect(fs.readdirSync(file(""))).toEqual(["target.json"]);
+});
+
+it.each([
+  ["(202) 555-0100", "2025550100"],
+  ["2025550199", "2025550199"],
+  ["202-555-0132", "2025550132"],
+  ["+1 (202) 555-0145", "2025550145"],
+])(
+  "passes only normalized fictional digits for %s and stores opaque receipts",
+  async (text, digits) => {
+    target();
+    const before = fs.readFileSync(file("target.json"), "utf8");
+    const when = Date.now();
+    apply.mockImplementationOnce(async () => {
+      expect(stored("claim.json")).toEqual({ messageHash, at: when });
+      expect(fs.existsSync(file("outcome.json"))).toBe(false);
+      vi.setSystemTime(when + 300);
+      return true;
+    });
+    expect(
+      await consumeRehearsal(event({ content: { type: "text", text } }), apply),
+    ).toBe(true);
+    expect(apply).toHaveBeenCalledExactlyOnceWith(digits);
+    expect(stored("claim.json")).toEqual({ messageHash, at: when });
+    expect(stored("outcome.json")).toEqual({
+      messageHash,
+      at: when + 300,
+      applied: true,
+    });
+    expect(fs.readFileSync(file("target.json"), "utf8")).toBe(before);
+    expect(fs.readdirSync(file("")).sort()).toEqual([
+      "claim.json",
+      "outcome.json",
+      "target.json",
+    ]);
+    for (const name of ["claim.json", "outcome.json"])
+      expect(fs.statSync(file(name)).mode & 0o777).toBe(0o600);
+  },
+);
+
+it.each([
+  "2025550099",
+  "2025550200",
+  "2015550100",
+  "2025560100",
+  "20255501000",
+  "Call 202-555-0100",
+  "202-555-0100 ext 1",
+  "2025550100 2025550101",
+  "2025550100\n",
+  "20255501\u200B00",
+  "👍",
+  "yes",
+  "",
+])(
+  "consumes invalid text privately without reserving the attempt (%j)",
+  async (text) => {
+    target();
+    await ignored(event({ content: { type: "text", text } }));
+  },
+);
+
+it("blocks forged envelopes, edited content and mixed or non-text messages before normal logging", async () => {
+  target();
+  const original = event();
+  await ignored({ ...original, type: "message.updated" });
+  await ignored({
+    ...original,
+    data: { ...original.data, projectId: "other" },
+  });
+  const m = original.data.object;
+  for (const patch of [
+    { id: "" },
+    { id: parent },
+    { projectId: "other" },
+    { platform: "sms" },
+    { deletedAt: at() },
+    { status: "failed" },
+    { sentBy: { ...m.sentBy, id: "other" } },
+    { sentBy: { ...m.sentBy, kind: "agent" } },
+    { sentBy: { ...m.sentBy, projectId: "other" } },
+    { receivedBy: { id: "other" } },
+    { receivedBy: { ...m.receivedBy, kind: "human" } },
+    { receivedBy: { ...m.receivedBy, platform: "sms" } },
+    { addressedTo: { id: "other" } },
+    { space: { ...m.space, kind: "group" } },
+    { space: { ...m.space, id: "other" } },
+    { space: { ...m.space, projectId: "other" } },
+    { space: { ...m.space, participantIds: [pin.personId, pin.personId] } },
+    {
+      space: {
+        ...m.space,
+        participantIds: [pin.personId, pin.senderId, "other"],
+      },
+    },
+    { content: { type: "reaction", reaction: "like" } },
+    { content: { type: "group", parts: [m.content] } },
+    { content: { ...m.content, attachmentId: "extra" } },
+    { content: { ...m.content, format: "html" } },
+    { content: null },
+  ])
+    await ignored(event(patch));
+  expect(await consumeRehearsal(original, apply)).toBe(true);
+  expect(apply).toHaveBeenCalledOnce();
+});
+
+it("rejects an unpaired target or a change of project, sender, space or mode", async () => {
+  target({ owner: "a".repeat(64) });
+  await ignored(event());
+  target();
+  const p = config.photon;
+  for (const patch of [
+    { projectId: "other" },
+    { spaceId: "other" },
+    { mock: true },
+  ]) {
+    config.photon = { ...p, ...patch };
+    await ignored(event());
+  }
+  config.photon = p;
+  vi.stubEnv("PHOTON_SENDER_ID", "different");
+  await ignored(event());
+});
+
+it("keeps stale, premature, future and malformed replies private without an action", async () => {
+  target();
+  for (const patch of [
+    { createdAt: at(-300000), timestamps: undefined },
+    { createdAt: at(1) },
+    { createdAt: "yesterday" },
+    { timestamps: { receivedAt: at(1) } },
+    { timestamps: { receivedAt: at(-300000) } },
+    { timestamps: { receivedAt: at(-12000) } },
+    { timestamps: { receivedAt: "yesterday" } },
+  ])
+    await ignored(event(patch));
+  for (const patch of [
+    { createdAt: Date.now() - 500 },
+    { createdAt: Date.now() + 1 },
+    { expiresAt: Date.now() },
+    { expiresAt: Date.now() + 3_000_001 },
+    { owner: "bad" },
+    { createdAt: "not a timestamp" },
+  ]) {
+    target(patch);
+    await ignored(event());
+  }
+});
+
+it("claims before awaiting and consumes competing replies as well as duplicate deliveries", async () => {
+  target();
+  let finish!: (ok: boolean) => void;
+  apply.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const first = consumeRehearsal(event(), apply);
+  expect(await consumeRehearsal(event({ id: "different" }), apply)).toBe(true);
+  expect(fs.existsSync(file("outcome.json"))).toBe(false);
+  finish(true);
+  expect(await first).toBe(true);
+  expect(await consumeRehearsal(event(), apply)).toBe(true);
+  expect(apply).toHaveBeenCalledOnce();
+  expect(stored("outcome.json")).toEqual({
+    messageHash,
+    at: Date.now(),
+    applied: true,
+  });
+});
+
+it.each(["returned false", "threw"])(
+  "never leaks input or retries after the callback %s",
+  async (mode) => {
+    target();
+    apply.mockImplementationOnce(async (digits) => {
+      if (mode === "threw") throw Error("private " + digits);
+      return false;
+    });
+    expect(await consumeRehearsal(event(), apply)).toBe(true);
+    expect(await consumeRehearsal(event({ id: "second" }), apply)).toBe(true);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(stored("outcome.json")).toEqual({
+      messageHash,
+      at: Date.now(),
+      applied: false,
+    });
+  },
+);
+
+it("does not publish a late outcome into a replacement rehearsal", async () => {
+  target();
+  apply.mockImplementationOnce(async () => {
+    target({ parent: "new-prompt" });
+    return true;
+  });
+  expect(await consumeRehearsal(event(), apply)).toBe(true);
+  expect(apply).toHaveBeenCalledOnce();
+  expect(stored("claim.json")).toEqual({ messageHash, at: Date.now() });
+  expect(fs.existsSync(file("outcome.json"))).toBe(false);
+});
+
+it("applies once when optional snapshots and timestamps are absent", async () => {
+  target();
+  const lean = event({
+    space: { id: pin.spaceId, kind: "direct" },
+    receivedBy: { id: pin.senderId },
+    content: { type: "text", text: "2025550105" },
+    timestamps: undefined,
+    status: undefined,
+    deletedAt: undefined,
+    projectId: undefined,
+  });
+  expect(await consumeRehearsal(lean, apply)).toBe(true);
+  expect(apply).toHaveBeenCalledExactlyOnceWith("2025550105");
+});
+
+it.each(["claim.json", "outcome.json"])(
+  "never replaces an existing %s after an interruption",
+  async (name) => {
+    target();
+    fs.writeFileSync(file(name), "{}");
+    expect(await consumeRehearsal(event(), apply)).toBe(true);
+    expect(fs.readFileSync(file(name), "utf8")).toBe("{}");
+    expect(apply).not.toHaveBeenCalled();
+  },
+);
+
+it("checks the signature and consumes only the matching correction ahead of general chat", async () => {
+  const { POST } = await import("@/app/api/photon/webhook/route");
+  const replica = await import("@/lib/autonomy/field-copy");
+  const once = vi.spyOn(replica, "applyReplica").mockResolvedValue(true);
+  target();
+  const body = JSON.stringify(event());
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const request = (raw: string) => {
+    const id = "correction-hook";
+    const signature = createHmac("sha256", Buffer.from("synthetic", "base64"))
+      .update([id, timestamp, body].join("."))
+      .digest("base64");
+    return new Request("https://app.invalid/api/photon/webhook", {
+      method: "POST",
+      body: raw,
+      headers: {
+        "webhook-id": id,
+        "webhook-timestamp": timestamp,
+        "webhook-signature": "v1," + signature,
+      },
+    });
+  };
+  try {
+    expect((await POST(request(body + " "))).status).toBe(401);
+    expect(once).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++)
+      expect((await POST(request(body))).status).toBe(200);
+    expect(once).toHaveBeenCalledExactlyOnceWith("2025550100");
+    expect(stored("outcome.json")).toEqual({
+      messageHash,
+      at: Date.now(),
+      applied: true,
+    });
+    expect(read().messages).toHaveLength(0);
+  } finally {
+    once.mockRestore();
+  }
+});
