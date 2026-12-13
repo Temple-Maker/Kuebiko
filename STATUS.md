@@ -37,3 +37,13 @@ Confirmed the supplied traceroot project key. Published both sets of 18 model re
 ## 12:07 · Phase 4 verification
 
 A separate empty family in smol stopped safely at the provider check. It started no browser, and the cloud trace and recap matched the guest’s local step. The app now shows total event counts and estimated model cost in Activity, with a project link on cloud recaps. The balance answer separates the one amount due from the excluded duplicate. A child’s name alone cannot select a payee. All 52 tests, typecheck and production build passed. HTTPS checks passed again. GitHub Pages is building the read-only replay. The phone assignment is still awaiting its first inbound message. Preparing submission drafts in advance of the scheduled final pass.
+
+## 12:18 · Authorized live stack
+
+The paired test account initiated the conversation. Photon confirmed opt-in and delivery of the reply. The first Notte attempt stopped without a payment after the CLI returned a failed action with exit status zero. We corrected the portal’s expiration metadata and now check every CLI result. A smol worker then used Notte vault fills, cleared autopay and verified PAY-7BC2F67A for $45. A separate approval verified DSP-46613574 at $0. Both ran on an isolated web conversation with mocked delivery.
+
+In a fresh isolated test family the next two same-version Notte runs verified $45 each, 27 then 25 recorded events and 8 then 6 model calls. Sorting traceroot times numerically fixed mixed timestamp precision. The full API matched every local narrative event in all five runs. 58 tests passed, typecheck and production build passed, and a fresh local setup passed the offline smoke test. The public replay is live on Pages, verified across 36 selections at two viewport sizes. The lockfile audit reports 12 moderate and two high dependency findings in the tracing stack. No forced downgrade. Still outstanding are two complete phone payments, managed email, detector sign-in and held-out scores. No submission made.
+
+## 12:18 · Pilot objective
+
+Ryan expanded the objective to user testing. A tester must be able to ask in ordinary language, resolve missing details, review a proposed action, submit a form or reserve an available appointment, receive evidence, recover from retries and give feedback. Keep the test identities and payment restrictions. Use the existing live smol, Notte, traceroot and Photon path, keep a real inbox boundary and evaluate the new workflows. Existing billing proof remains separate from those acceptance tests. Next are the pilot workflows and their verification before the feature cutoff.

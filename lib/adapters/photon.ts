@@ -100,6 +100,7 @@ export function recordPhotonInbound(evt: PhotonEvent) {
       return "status";
     }
     if (
+      /^pair(?:\s|$)/i.test(text) ||
       spaceId !== pinned ||
       (db.photonSpace?.personId && db.photonSpace.personId !== msg.sentBy?.id)
     )

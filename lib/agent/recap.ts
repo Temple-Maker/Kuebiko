@@ -8,6 +8,13 @@ type Span = {
   span_start_time: string;
 };
 type Trace = { trace_id: string; trace_url?: string; spans: Span[] };
+// A full second can be returned without a fractional part. Sorting ISO strings
+// directly places "...28Z" after "...28.400000Z".
+export function orderedSpans(spans: readonly Span[]) {
+  return [...spans].sort(
+    (a, b) => Date.parse(a.span_start_time) - Date.parse(b.span_start_time),
+  );
+}
 const useful = new Set([
   "opened",
   "bills",
@@ -36,9 +43,7 @@ export async function recap(run: Run, question: string): Promise<string> {
     .map((s) => String(s.output));
   // Only display our purpose-written narrative spans. Cross-check against
   // the write-ahead event log so partial ingestion cannot hide a refusal.
-  const spans = (trace?.spans || [])
-    .slice()
-    .sort((a, b) => a.span_start_time.localeCompare(b.span_start_time));
+  const spans = orderedSpans(trace?.spans || []);
   const messages = spans
     .filter(
       (s) => s.name.startsWith("florence.") && useful.has(s.name.slice(9)),

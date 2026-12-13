@@ -21,7 +21,13 @@ cleanup() {
 }
 trap cleanup EXIT
 cp -R lib scripts package.json package-lock.json tsconfig.json "$stage/"
-hosts=(registry.npmjs.org api.notte.cc)
+hosts=(registry.npmjs.org)
+if [[ "$chore" == pay-electric-bill ]]; then BROWSER_MODE=notte; fi
+if [[ -z "$BROWSER_MODE" ]]; then
+  if [[ -z "$NOTTE_API_KEY" || "$NOTTE_PAUSED" == 1 ]]; then BROWSER_MODE=chrome; else BROWSER_MODE=notte; fi
+fi
+if [[ "$BROWSER_MODE" == notte && "$NOTTE_PAUSED" == 1 ]]; then echo "Notte sessions are paused." >&2; exit 1; fi
+export BROWSER_MODE
 args=()
 if [[ -n "$NOTTE_API_KEY" && "$chore" != pay-electric-bill && "$BROWSER_MODE" != chrome ]]; then
   bash smol/notte.sh "$stage"
@@ -43,7 +49,7 @@ bind_key() {
     args+=(--credential "${1%_API_KEY}=$1@$2")
   fi
 }
-if [[ "$NOTTE_PAUSED" != 1 ]]; then bind_key NOTTE_API_KEY api.notte.cc; fi
+if [[ "$BROWSER_MODE" == notte ]]; then bind_key NOTTE_API_KEY api.notte.cc; fi
 bind_key OPENAI_API_KEY api.openai.com
 bind_key ANTHROPIC_API_KEY api.anthropic.com
 if [[ -n "$LLM_BASE_URL" ]]; then bind_key LLM_API_KEY "$(host_of "$LLM_BASE_URL")"; fi

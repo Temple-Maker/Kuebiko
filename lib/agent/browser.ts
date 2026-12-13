@@ -89,6 +89,8 @@ export async function cloudBrowser(
   url: string,
   userId: string,
 ): Promise<Browser> {
+  if (new URL(url).protocol !== "https:")
+    throw Error("Set APP_URL to a public HTTPS portal for Notte.");
   const profileId = await ensureProfile(userId);
   const vault_id = await provision(url, userId);
   const sessions = notte().sessions;
@@ -128,7 +130,7 @@ export async function cloudBrowser(
         const target = selector(ref);
         if (operation !== "click" && operation !== "reason") {
           // The named field is resolved server side by the attached Notte vault.
-          await command(
+          const { stdout } = await command(
             process.env.NOTTE_BIN || "notte",
             [
               "page",
@@ -139,6 +141,8 @@ export async function cloudBrowser(
               "--vault-field",
               operation,
               "--clear",
+              "--timeout",
+              "30",
               "-o",
               "json",
             ],
@@ -157,6 +161,17 @@ export async function cloudBrowser(
           ).catch(() => {
             throw Error("Notte vault fill failed.");
           });
+          // The CLI can exit successfully even when the vault refused the field.
+          let filled = false;
+          try {
+            filled = JSON.parse(stdout).success === true;
+          } catch {}
+          if (!filled)
+            throw Error(
+              "Notte vault did not confirm the " +
+                operation.replaceAll("_", " ") +
+                " field. I stopped.",
+            );
           return;
         }
         const r = await sessions.execute(

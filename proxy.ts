@@ -8,6 +8,7 @@ export function proxy(req: NextRequest) {
   if (
     path.startsWith("/watch/") ||
     path === "/portal" ||
+    path.startsWith("/replay/") ||
     !token ||
     path.startsWith("/api/photon/") ||
     path.startsWith("/api/primitive/")

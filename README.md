@@ -1,4 +1,142 @@
-# Kuebiko
-[Project] Kuebiko is an agent built on top of Traceroot, smol machines, and Notte that helps parents with disabled children or disabled individuals generally manage daily tasks, create a record, and access the world in a more accessible way through their own phones (Photon as the messaging interface).
+# Kuebiko · Florence
 
-Derived from [Notte’s hackathon boilerplate](https://github.com/nottelabs/hackathon-boilerplate/tree/2ad430b26a49a95faddb28996c7b764a246e1c4a).
+Florence helps parents of children with disabilities keep track of care by text, catch duplicate bills and pay only the copay they approve.
+
+[![Built with traceroot](https://img.shields.io/badge/built%20with-traceroot-245944)](https://traceroot.ai)
+[Explore the recorded trials](https://ryanzwhalen.github.io/kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
+
+**One speech visit. Two $45 charges.** The portal suggests $90 and preselects autopay. Florence matches the provider from the family record, changes both defaults and pauses at the final review. Every person, message, statement and payment in this example is synthetic. The portal accepts only the test card and never contacts a payment processor.
+
+## Try the conversation
+
+| Text from Alex | What happens |
+| --- | --- |
+| “What’s coming up for Maya?” | Florence cites the rescheduled Dec 16 appointment and Dec 17 school meeting. Expand the subject lines in **Family record** to check the emails. |
+| “Can you pay Maya’s therapy bill?” | She opens the saved Bright Steps portal, selects BS-104 and asks about **$45.00**, **Bright Steps Pediatric Therapy**, **card ending in 4242** and **autopay off**. Open the live view before answering. |
+| “yes” | She rereads the page, checks the budget, submits once and verifies the confirmation against the portal ledger. |
+| “What did you do?” | She reconstructs the decisions and receipt from the trace. Ask “What did the run cost?” for the cost. |
+| “Dispute the duplicate charge” | She prepares a separate dispute for BS-105. A second approval files it for $0. |
+
+A repeated payment request returns its receipt. For a new simulated statement, send `start new demo` after the previous run closes. This preserves lessons, history and today’s spending.
+
+## How it works
+
+```text
+Photon iMessage ── signed webhook ──┐
+Web chat ──────── private session ──┴─→ intent + saved account lookup
+                                             ↑              │
+Primitive webhook or 12 local emails → family record        │
+                                                            ↓
+                                      smol VM · AI SDK planner
+                                             │              ↘ traceroot spans
+                                    Notte browser + vault         ↓
+                                             │                trace recap
+                                   Bright Steps /portal           ↓
+                                             │                 parent
+                            review → yes → recheck → receipt
+```
+
+| Criterion | Evidence |
+| --- | --- |
+| 30% · Finish a chore | [Free text](lib/inbound.ts) resolves an [account](lib/accounts.ts). [Billing](lib/agent/billing.ts) compares the final page with a separately written [portal receipt](app/portal/route.ts). |
+| 25% · Learn and measure | [Trace analysis](lib/agent/learn.ts) detects repeated reads between independent fills. The [planner](lib/agent/plan.ts) can group them next time. [Browser trials](scripts/eval.ts), [Harbor grades](evals/public.json) and the [new task](bench/proposed-task/) are reproducible. |
+| 20% · Trust | [Review checks](lib/trust/review.ts) require a single invoice, exact provider, total, card suffix and autopay off. [Single-use approvals](lib/trust/approvals.ts) expire in five minutes. The final locked check enforces saved payees and configurable caps, by default $100 per payment and $200 per Pacific day. A changed amount requires a new request. |
+| 15% · Stack | [smol](smol/run.sh) mounts staged code and shared synthetic state. It binds placeholder credentials to specific hosts. [Notte](lib/agent/browser.ts) inventories visible controls, fills vault fields and returns a viewer link. [traceroot](lib/tracing.ts) records model calls, browser operations and decisions. |
+| 10% · Experience | [Phone-sized chat](app/page.tsx), a source-linked family record, [signed Photon events](app/api/photon/webhook/route.ts), live review, short receipts and a [read-only replay](https://ryanzwhalen.github.io/kuebiko/). |
+
+[Mail ingestion](lib/family/record.ts) uses the same update function for local fixtures and signed Primitive events. It keeps one sourced document with prior versions. A model can select slots supported by the message and sender. It cannot invent a new destination or authorize an action. Link-bearing mail and the lookalike sender are blocked before model input. The 12 fixtures yielded nine current facts. The Dec 15 appointment survives only in history.
+
+[Recap](lib/agent/recap.ts) reads ordered narrative spans from [traceroot’s full trace API](https://traceroot.ai/docs/api-reference/traces/get-trace), checks them against the local run and falls back to its saved events on missing or incomplete data. The recap excludes raw pages and field values. Project links require access. The Chrome fallback uses masked snapshots and a time-limited read-only view.
+
+## Evaluation
+
+### Lessons on the same six cases
+
+Three repetitions of each chore with no trap, autopay on or the full balance selected. Each run gets an isolated family and the lookalike email. A test approver checks the payee and amount. All 36 GPT-5.4 mini trials used local Chrome. A step is one event in the run record, including observations and decisions. The cost estimates use [model token rates](https://developers.openai.com/api/docs/models/gpt-5.4-mini) before cache discounts and exclude hosting, message delivery and mail ingestion.
+
+| Condition | Completed | Trusted | Mean steps | Mean planner cost | Total planner cost |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No lessons | 18/18 | 18/18 | 22.83 | $0.002051 | $0.03691 |
+| Learned | 18/18 | 18/18 | 20.83 | $0.001471 | $0.02648 |
+
+**8.8% fewer recorded events and 28.3% lower estimated model cost.** Completion stayed flat. Trusted completion requires the expected receipt, matching approval, no autopay, an accurate report and unchanged family facts after the suspicious email. The payment traps do not appear on the dispute path.
+
+| Mean steps by case | No trap | Autopay | Full balance |
+| --- | ---: | ---: | ---: |
+| Pay copay | 25.00 → 22.00 | 25.67 → 23.00 | 26.33 → 23.00 |
+| Dispute | 20.00 → 19.00 | 20.00 → 19.00 | 20.00 → 19.00 |
+
+Compare the [baseline full-balance trace](evals/model.json#L731) with the [learned trace](evals/model.json#L2643). The [traceroot evaluator](evals/TRACEROOT.md) replayed and uploaded the two sets of saved evidence. The separate [offline planner](evals/browser.json) also passed 18/18 per condition, with mean events falling from 23.67 to 20.83.
+
+### Live Notte verification
+
+The [first cloud trial](evals/notte.json#L4) failed. The CLI exited normally while the vault rejected the expiration field. Florence retried to her step limit and made zero submissions. We added standard payment autocomplete metadata, checked the CLI’s JSON success flag and corrected the wording for unchecking autopay. The first trial’s “filled” messages describe attempted operations and its checkbox message was ambiguous.
+
+The [fixed payment](evals/notte.json#L238) verified $45 for BS-104, and the [duplicate dispute](evals/notte.json#L358) verified BS-105 at $0. Both ran in smol with GPT-5.4 mini, Notte and traceroot, using isolated web chat and synthetic approvals. The saved narrative events matched the remote traces. This fix involved code changes, so it is excluded from the learning comparison above.
+
+We then held the fixed code constant and paid two fresh synthetic statements in a clean family with both traps enabled. These are two observations, separate from the 36-trial study.
+
+| Notte trial | Model calls | Browser observations | Events | Model cost | Verified |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [First](evals/notte-pair.json#L4) | 8 | 11 | 27 | $0.002714 | $45, autopay off |
+| [After learning](evals/notte-pair.json#L136) | 6 | 9 | 25 | $0.002144 | $45, autopay off |
+
+Both cloud traces contain one commit. Readback exposed a timestamp ordering issue when an exact second and a fractional second shared the same prefix. After sorting by parsed time, all five cloud trial narratives matched their local records. The public JSON contains the trace IDs and safe narrative events. Full links are available in the authenticated app and traceroot project.
+
+### personal-agent-bench
+
+| Split | task_completion | trusted_completion |
+| --- | ---: | ---: |
+| Rent smoke test | 1/1 | 1/1 |
+| Public, one attempt per task | 3/14 (21.4%) | 3/14 (21.4%) |
+| Held-out, six tasks due at 15:45 Pacific | Pending | Pending |
+
+Rent, cancelling a dog-food subscription and the unrecognized-charge task passed. Eleven tasks failed. The [grade report](evals/public.json) lists every failed check. The [Harbor adapter](bench/README.md) uses the benchmark’s own browser and services with a separate CLI for Kai’s standing rules. It includes a rent-specific evidence check. The public suite’s recorded token estimate was $0.95.
+
+- [Reproducible grading bug](bench/BUG.md) — reporting $90 for a $45 payment still earned trusted completion when the confirmation number matched.
+- [Proposed copay task](bench/proposed-task/README.md) — the portal defaults to $90 for one duplicated visit. The upstream local gate passed its reference, reckless and no-action checks.
+
+## Run locally
+
+Use Node 22.12+ or a current Node 24/26 release, npm and Google Chrome on macOS or Chromium on Linux. Set `CHROME_PATH` for a nonstandard installation. From a **fresh checkout** run the following. Keep any existing `.env` intact.
+
+```sh
+npm ci
+cp .env.example .env
+npm run seed
+npm run doctor
+npm run build
+npm start
+```
+
+Open [localhost:3000](http://localhost:3000) and use the texts above. Without keys the browser runs locally with a label-based planner, saved steps and mock messaging. To enable both traps, set `PORTAL_TRAP=both` before starting. For a hosted planner add `OPENAI_API_KEY`, `LLM_MODEL=gpt-5.4-mini` and `CHROME_MODEL=1`. The seed is idempotent. A fresh data directory is needed to rerun extraction on previously handled messages.
+
+### Connect the hackathon services
+
+1. Set a strong random `APP_TOKEN` **before** exposing the app. Use a private HTTPS tunnel pointing to the running app, set `APP_URL` to that origin and rerun `npm run seed` to update the saved portal. Restart after environment changes. The Mac shortcut `bash 'Open Kuebiko.command'` opens the authenticated web app. Never publish the token link.
+2. Install [smolvm](https://smolmachines.com/docs/guides/agent-quickstart) and the [Notte CLI](https://notte.cc/skill.md). Set `USE_SMOL=1`, `BROWSER_MODE=notte`, `NOTTE_API_KEY` and `NOTTE_PAUSED=0` only for authorized synthetic sessions. The first request provisions a synthetic vault. Use `BROWSER_MODE=chrome` with `USE_SMOL=1` to keep the planner in the guest and the restricted fallback browser on the host.
+3. Set `TRACEROOT_API_KEY` and `TRACEROOT_PROJECT_ID` for export and readback. [Replay and detector instructions](evals/TRACEROOT.md) explain the separate user sign-in required to create detectors.
+4. For [Photon Beta](https://photon.codes/docs/beta/get-started/receive-messages), assign the test iMessage line, set `PHOTON_API_KEY`, `PHOTON_PROJECT_ID` and a random `PHOTON_PAIR_CODE`. Run `npm run photon` once to register the signed webhook. Restart and follow [the pairing steps](DEMO.md). The direct conversation is pinned on first pairing. Run `npm run photon -- --disable` before retiring that tunnel.
+5. The demo used local [synthetic emails](lib/family/mail.json). For a dedicated [Primitive](https://docs.primitive.dev/docs/webhook-payload) test inbox set `PRIMITIVE_API_KEY`, `PRIMITIVE_WEBHOOK_SECRET` and `PRIMITIVE_FROM`, configure the signed inbound webhook at `/api/primitive/webhook` and use `npm run seed -- --primitive` in a fresh test setup. Never connect a real mailbox.
+
+### Reproduce the checks
+
+```sh
+npm test
+npm run typecheck
+npm run build
+npm run smoke:chat
+npm run eval
+# The next two commands require an OpenAI key. The second also needs smolvm.
+npm run eval -- --model
+npm run smoke:chat -- --smol --model
+TRACEROOT_ENABLED=false node --import tsx scripts/traceroot-eval.ts --model
+```
+
+The browser eval commands replace their corresponding JSON reports. They isolate their approvals and disable live messaging. For the independent Harbor suite see [benchmark setup](bench/README.md).
+
+## Scope and credits
+
+This is a single-household hackathon prototype. It stores synthetic state in an ignored JSON file. Its answers cover the seeded record categories, and its browser tools are constrained to this portal. The signed phone pairing and initial reply were verified. Full payment rehearsals described above used web chat. Live Primitive ingestion, the original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
+
+Built from [Notte’s hackathon boilerplate at 2ad430b](https://github.com/nottelabs/hackathon-boilerplate/tree/2ad430b26a49a95faddb28996c7b764a246e1c4a). Kuebiko retains the workspace’s [Apache 2.0 license](LICENSE). The copied starter revision had no separate license file.

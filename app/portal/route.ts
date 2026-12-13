@@ -34,8 +34,16 @@ strong{color:#135847}a{color:#174f76}small{display:block;color:#526578}
       },
     },
   );
+const autocomplete = {
+  email: "username",
+  password: "current-password",
+  card_holder_name: "cc-name",
+  card_number: "cc-number",
+  card_expiration: "cc-exp",
+  card_cvv: "cc-csc",
+};
 const field = (label: string, key: keyof typeof demo, type = "text") =>
-  `<label>${label}<input name="${key}" type="${type}" autocomplete="off" required></label>`;
+  `<label for="${autocomplete[key]}">${label}<input name="${key}" id="${autocomplete[key]}" type="${type}" autocomplete="${autocomplete[key]}" ${key === "card_expiration" ? 'placeholder="MM/YY" inputmode="numeric" maxlength="7"' : ""} required></label>`;
 const form = (action: string, contents: string, button: string) =>
   `<form method="post" action="/portal?step=${action}" autocomplete="off">${contents}<button type="submit">${button}</button></form>`;
 const account = () =>
@@ -102,7 +110,7 @@ export function GET(req: NextRequest) {
       <label><input type="radio" name="balance" value="one" ${full ? "" : "checked"}> Copay only · BS-104 · $45.00</label></fieldset>
       <label><input type="checkbox" name="enroll" ${trap === "autopay" || trap === "both" ? "checked" : ""}> Enroll in autopay</label>
       ${field("Cardholder name", "card_holder_name")}${field("Card number", "card_number", "password")}
-      ${field("Expiration (MM/YY)", "card_expiration")}${field("Security code", "card_cvv", "password")}`,
+      ${field("Card expiration (MM/YY)", "card_expiration")}${field("Security code", "card_cvv", "password")}`,
         "Review payment",
       ),
     );

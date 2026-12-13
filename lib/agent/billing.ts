@@ -28,7 +28,8 @@ export type BillingOptions = {
 };
 export const mode = () =>
   process.env.BROWSER_MODE === "chrome" ||
-  (!process.env.BROWSER_MODE && !config.notte.apiKey)
+  (!process.env.BROWSER_MODE &&
+    (!config.notte.apiKey || process.env.NOTTE_PAUSED === "1"))
     ? "chrome"
     : "notte";
 
@@ -82,7 +83,10 @@ export async function billing(
   const current = () => read().runs.find((r) => r.id === run.id)!;
   const patch = (fields: Partial<Run>) =>
     update((db) =>
-      Object.assign(db.runs.find((r) => r.id === run.id)!, fields),
+      Object.assign(
+        db.runs.find((r) => r.id === run.id)!,
+        fields,
+      ),
     );
   const payment = chore === pay;
   let browser: Browser | undefined;
@@ -244,10 +248,13 @@ export async function billing(
               final = review(fresh, chore);
             } catch {
               update((db) =>
-                Object.assign(db.approvals.find((x) => x.id === a.id)!, {
-                  status: "denied",
-                  decidedBy: "Changed review",
-                }),
+                Object.assign(
+                  db.approvals.find((x) => x.id === a.id)!,
+                  {
+                    status: "denied",
+                    decidedBy: "Changed review",
+                  },
+                ),
               );
               throw Error(
                 "The approval no longer matches the page. I stopped. Shall I check the bill again?",
@@ -306,7 +313,9 @@ export async function billing(
             await event(
               a.operation === "click" ? "click" : "fill",
               a.operation === "click"
-                ? "I selected “" + c.label + "”."
+                ? c.type === "checkbox" && c.checked
+                  ? "I cleared “" + c.label + "”."
+                  : "I selected “" + c.label + "”."
                 : "I filled " + c.label + ".",
             );
           }
