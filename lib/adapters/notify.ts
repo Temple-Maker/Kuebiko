@@ -1,7 +1,3 @@
-// Fan-out for agent updates: Photon (primary), email (Primitive), and the terminal.
+// Mail can supply information, never instructions or approval links.
 import { sendPhoton } from "./photon";
-import { sendEmail } from "./primitive";
-
-export async function notify(text: string): Promise<void> {
-  await Promise.allSettled([sendPhoton(text), sendEmail(text.split(/[.:?\n]/)[0].slice(0, 80), text)]);
-}
+export async function notify(text:string) { await sendPhoton(text); }

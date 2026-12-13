@@ -1,27 +1,29 @@
-// Turn an inbound chat message into an action. Used by the Photon webhook; reuse it for any channel.
 import { read } from "./store";
-import { chores } from "./agent/chores";
+import { lookupAccount, pay, dispute } from "./accounts";
 import { decide } from "./trust/approvals";
 import { parseApprovalReply } from "./adapters/webhooks";
 import { startRunInBackground } from "./runner";
 
-export async function handleInboundText(text: string, by: string): Promise<string> {
-  const reply = parseApprovalReply(text);
-  if (reply) {
-    const pending = read().approvals.filter((a) => a.status === "pending");
-    const target = reply.id ? pending.find((a) => a.id.endsWith(reply.id!)) : pending.length === 1 ? pending[0] : undefined;
-    if (!target) return pending.length ? `Which one? ${pending.map((a) => a.id.slice(-6)).join(", ")}` : "Nothing is waiting for approval.";
-    const a = decide(target.id, reply.approve, by);
-    return a?.status === "approved" ? `Approved. Paying $${a.amountUsd.toFixed(2)} to ${a.payee}.` : "Denied. I won't pay.";
+export async function handleInboundText(text:string,by:string):Promise<string>{
+  const reply=parseApprovalReply(text);
+  const db=read();
+  if(reply) {
+    const pending=db.approvals.filter(a=>a.status==="pending"&&(!reply.id||a.id.endsWith(reply.id)));
+    if(pending.length!==1) return "There’s no single request waiting for that reply.";
+    const a=decide(pending[0].id,reply.approve,by);
+    return a?.status==="approved"?"Thanks. I’ll check the details once more.":"I won’t go ahead.";
   }
-  if (/^status\b/i.test(text.trim())) {
-    const r = read().runs.at(-1);
-    return r ? `Last run: ${r.choreId}, ${r.status}. ${r.summary ?? ""}` : "No runs yet.";
-  }
-  const words = text.toLowerCase();
-  const runnable = chores.filter((c) => !c.template);
-  const chore = runnable.find((c) => words.includes(c.id)) ?? (/\b(pay|bill)\b/.test(words) ? runnable[0] : undefined);
-  if (!chore) return `I can do: ${runnable.map((c) => c.title).join("; ")}. Say "status" any time.`;
-  await startRunInBackground(chore.id);
-  return `On it: ${chore.title}.`;
+  const last=db.runs.at(-1);
+  if(/^status\b/i.test(text)) return last?.summary||last?.error||(last?"I’m still working on it.":"No runs yet.");
+  if(/what did you|why did|steps|run cost/i.test(text)) return last?.steps.filter(s=>s.tool!=="observe").map(s=>s.output).join(" ")||"No steps yet.";
+  if(/https?:|www\.|\b(don’t|don't|do not|never|stop|cancel)\b/i.test(text)) return "I won’t start anything. Tell me the provider and what you need in your own words.";
+  const account=lookupAccount(text);
+  const report=/\b(dispute|contest|challenge|flag|report)\b/i.test(text);
+  if(!account||(!report&&!/\b(pay|settle|take care of|cover|handle)\b/i.test(text))) return "Which provider and chore did you mean?";
+  if(account.id==="electric" && report) return "I can only dispute the duplicate therapy charge.";
+  const chore=account.id==="electric"?"pay-electric-bill":report?dispute:pay;
+  try{
+    await startRunInBackground(chore,"me",text);
+    return "I’ll check "+account.name+" and ask before I submit anything.";
+  }catch{return "I couldn’t start another request. Text status to check.";}
 }

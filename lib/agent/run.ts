@@ -1,3 +1,5 @@
+import { billing } from "./billing";
+import { therapy } from "../accounts";
 // One chore run: Notte session on the user's profile -> LLM tool loop -> verify -> stop session -> learn.
 import { generateText, stepCountIs, hasToolCall } from "ai";
 import { model } from "../llm";
@@ -19,6 +21,7 @@ const SYSTEM = `You are a careful personal agent that does chores in a real brow
 export type RunOptions = { userId?: string; maxSteps?: number; onStart?: (run: Run) => void };
 
 export async function runChore(choreId: string, opts: RunOptions = {}): Promise<Run> {
+  if (therapy(choreId)) return billing(choreId,opts);
   initTracing();
   const chore = getChore(choreId);
   const userId = opts.userId ?? "me";

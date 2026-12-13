@@ -19,6 +19,10 @@ trap 'rm -rf "$stage"' EXIT
 cp -R lib scripts package.json package-lock.json tsconfig.json "$stage/"
 hosts=(registry.npmjs.org api.notte.cc)
 args=()
+if [[ -n "$NOTTE_API_KEY" && "$chore" != pay-electric-bill && "$BROWSER_MODE" != chrome ]]; then
+  bash smol/notte.sh "$stage"
+  args+=(-e NOTTE_BIN=/app/notte)
+fi
 host_of() { node -e 'console.log(new URL(process.argv[1]).hostname)' "$1"; }
 bind_key() {
   if [[ -n "${!1}" ]]; then
@@ -32,7 +36,7 @@ bind_key ANTHROPIC_API_KEY api.anthropic.com
 if [[ -n "$LLM_BASE_URL" ]]; then bind_key LLM_API_KEY "$(host_of "$LLM_BASE_URL")"; fi
 bind_key TRACEROOT_API_KEY "$(host_of "${TRACEROOT_HOST_URL:-https://app.traceroot.ai}")"
 bind_key PHOTON_API_KEY api.photon.codes
-for v in LLM_PROVIDER LLM_MODEL LLM_BASE_URL MAX_PER_PAYMENT_USD MAX_DAILY_USD ALLOWED_PAYEES APPROVAL_TIMEOUT_SEC \
+for v in BROWSER_MODE LLM_PROVIDER LLM_MODEL LLM_BASE_URL MAX_PER_PAYMENT_USD MAX_DAILY_USD ALLOWED_PAYEES APPROVAL_TIMEOUT_SEC \
          APP_URL TRACEROOT_HOST_URL TRACEROOT_PROJECT_ID PHOTON_PROJECT_ID PHOTON_SPACE_ID PHOTON_SENDER_ID PHOTON_MOCK \
          NOTTE_VIEWPORT_WIDTH NOTTE_VIEWPORT_HEIGHT NOTTE_PROXY_COUNTRY NOTTE_PROXY_CITY KUEBIKO_RUN_ID; do
   if [[ -n "${!v}" ]]; then args+=(-e "$v=${!v}"); fi

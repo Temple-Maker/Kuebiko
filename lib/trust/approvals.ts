@@ -45,11 +45,11 @@ export async function requestApproval(input: ApprovalInput, opts: { waitMs?: num
   update((db) => void db.approvals.push(approval));
   if (approval.status === "denied") return approval;
 
+  const run = read().runs.find(r=>r.id===input.runId);
   const short = approval.id.slice(-6);
-  await notify(
-    `Approve ${input.action}: $${input.amountUsd.toFixed(2)} to ${input.payee}?\n${input.reason}\n` +
-      `Reply "yes ${short}" or "no ${short}", or open ${config.appUrl}`,
-  );
+  const ask = input.amountUsd===0 ? "File the duplicate dispute with "+input.payee+"? No payment." :
+    "Pay $"+input.amountUsd.toFixed(2)+" to "+input.payee+(run?.choreId==="pay-therapy-bill"?" on the card ending in 4242? Autopay stays off.":"?");
+  await notify(ask+" Reply yes or no. Watch live "+(run?.viewerUrl||config.appUrl));
 
   const deadline = Date.now() + (opts.waitMs ?? config.trust.approvalTimeoutSec * 1000);
   while (Date.now() < deadline) {
