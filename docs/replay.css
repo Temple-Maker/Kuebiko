@@ -1,0 +1,259 @@
+:root {
+  color-scheme: light;
+  --ink: #1d4034;
+  --muted: #536a61;
+  --line: #d8ded4;
+  --paper: #f5f5ed;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0 auto;
+  padding: 0 32px;
+  max-width: 1110px;
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    16px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+}
+header,
+.logo,
+.charge,
+.tabs,
+.filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+header {
+  padding: 24px 0;
+  border-bottom: 1px solid var(--line);
+}
+.logo {
+  font: 30px Georgia;
+  letter-spacing: -1px;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+  font-size: 14px;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  align-items: start;
+  gap: 8%;
+  margin: 56px 0;
+}
+section {
+  padding-top: 18px;
+}
+.kicker,
+label {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+h1 {
+  font:
+    normal clamp(46px, 6vw, 76px)/0.99 Georgia,
+    serif;
+  letter-spacing: -0.05em;
+  margin: 21px 0;
+}
+section p {
+  font-size: 18px;
+}
+.statement {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin: 28px 0 18px;
+  padding: 22px 0;
+}
+.charge {
+  margin: 18px 0 0;
+  font-weight: 500;
+}
+.duplicate,
+.duplicate small {
+  color: #99421e;
+}
+small {
+  display: block;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.note,
+footer {
+  font-size: 14px;
+  color: var(--muted);
+}
+article {
+  background: #fffefb;
+  border-radius: 26px;
+  border: 1px solid var(--line);
+  padding: 26px;
+  box-shadow: 0 12px 32px #223f3110;
+}
+.tabs {
+  background: #edefe7;
+  border-radius: 26px;
+  padding: 4px;
+  gap: 4px;
+}
+button,
+select {
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  color: var(--ink);
+}
+button {
+  flex: 1;
+  border: 0;
+  background: none;
+  padding: 10px 4px;
+  border-radius: 24px;
+  font-weight: 550;
+}
+button[aria-pressed="true"] {
+  color: white;
+  background: #245944;
+}
+.comparison {
+  background: none;
+  padding: 0;
+  gap: 10px;
+}
+.comparison button {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: 15px;
+}
+.comparison button[aria-pressed="true"] {
+  background: #ebf4eb;
+  color: var(--ink);
+  border-color: #498065;
+}
+button:hover {
+  box-shadow: 0 0 0 2px #abc5b5;
+}
+.filters {
+  margin: 18px 0;
+  align-items: flex-end;
+}
+label {
+  flex: 1;
+}
+label:first-child {
+  flex: 2.5;
+}
+select {
+  width: 100%;
+  appearance: auto;
+  display: block;
+  letter-spacing: 0;
+  text-transform: none;
+  border: 1px solid var(--line);
+  padding: 9px;
+  border-radius: 10px;
+  margin-top: 4px;
+  background: white;
+  font-size: 16px;
+}
+ol {
+  padding-left: 24px;
+  font-size: 15px;
+}
+li {
+  padding: 4px 0 4px 6px;
+}
+li::marker {
+  color: #627d6e;
+  font-weight: 600;
+}
+#receipt {
+  padding: 14px 16px;
+  background: #e7f2df;
+  border-radius: 14px;
+  font-weight: 550;
+}
+summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 500;
+}
+details {
+  border-bottom: 1px solid var(--line);
+  padding: 18px 0;
+}
+footer {
+  border-top: 1px solid var(--line);
+  padding: 24px 0 38px;
+}
+@media (max-width: 790px) {
+  body {
+    padding: 0 16px;
+  }
+  header {
+    padding: 16px 0;
+  }
+  .logo {
+    font-size: 24px;
+  }
+  .logo svg {
+    width: 34px;
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin: 0 auto 26px;
+    max-width: 520px;
+  }
+  section,
+  article {
+    width: 100%;
+  }
+  section p {
+    font-size: 16px;
+  }
+  h1 {
+    margin: 12px 0;
+  }
+  h1 br {
+    display: none;
+  }
+  h1 br:after {
+    content: " ";
+  }
+  .statement {
+    margin: 15px 0;
+    padding: 14px 0;
+  }
+  .charge {
+    margin-top: 10px;
+    font-size: 15px;
+  }
+  article {
+    padding: 14px;
+    border-radius: 20px;
+  }
+  button {
+    font-size: 13px;
+  }
+  .comparison small {
+    font-size: 11px;
+  }
+  .tabs:not(.comparison) {
+    border-radius: 16px;
+  }
+}
