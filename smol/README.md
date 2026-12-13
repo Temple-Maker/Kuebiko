@@ -28,7 +28,7 @@ What [`run.sh`](run.sh) does:
 2. Starts an ephemeral `node:24-alpine` VM with:
    - `--allow-host` for npm, Notte, your LLM, and whichever sponsors you configured. Everything else is blocked.
    - `--credential` for every key: `NOTTE_API_KEY`, the LLM key, traceroot, Photon, Primitive.
-   - The repo mounted **read-only** at `/src`, copied to `/app` without `.env`, `node_modules` or `.data`.
+   - A staged source copy mounted **read-only** at `/src`, copied to `/app` without `.env`, `node_modules` or `.data`.
    - `.data` mounted read-write, so the run shows up in the web app and you can **approve the payment from your phone/laptop** while the agent waits inside the VM. In a terminal you can also answer `y/N` right there.
 3. `npm ci`, then `tsx scripts/chore.ts <chore>`.
 4. The VM is discarded on exit.

@@ -8,9 +8,9 @@ export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   const raw = await req.text();
-  if (!config.photon.mock && !verifyStandardWebhook(config.photon.webhookSecret, req.headers, raw))
+  if (!verifyStandardWebhook(config.photon.webhookSecret, req.headers, raw))
     return new Response("bad signature", { status: 401 });
   const text = recordPhotonInbound(JSON.parse(raw) as PhotonEvent);
-  if (text) await sendPhoton(await handleInboundText(text, "photon"));
+  if (text) await sendPhoton(await handleInboundText(text, "photon"), "reply-" + req.headers.get("webhook-id"));
   return Response.json({ ok: true });
 }

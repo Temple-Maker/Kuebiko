@@ -23,6 +23,7 @@
     "@ai-sdk/anthropic": "^4.0.120",
     "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/otel": "^1.0.196",
+    "@photon-ai/api": "^0.12.0",
     "@traceroot-ai/traceroot": "^0.8.3",
     "ai": "^7.1.5",
     "next": "^16.5.1",

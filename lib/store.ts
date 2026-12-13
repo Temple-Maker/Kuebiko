@@ -37,7 +37,7 @@ export type Approval = {
 };
 export type Lesson = { choreId: string; text: string; fromRunId: string; at: string };
 /** Every message in or out of Photon / Primitive (or their mocks), so the UI can show the conversation. */
-export type Message = { id: string; channel: "photon" | "email" | "console"; direction: "in" | "out"; text: string; from?: string; at: string; mocked?: boolean };
+export type Message = { id: string; channel: "photon" | "email" | "console"; direction: "in" | "out"; text: string; from?: string; at: string; mocked?: boolean; failed?: boolean };
 type DB = {
   users: User[];
   sites: Site[];

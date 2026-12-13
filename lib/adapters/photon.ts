@@ -1,51 +1,48 @@
-// Photon: talk to your agent over iMessage / WhatsApp / Telegram / SMS.
-// THIN ADAPTER, written from https://photon.codes docs (API version 2026-07-01). Not run against a live key.
-// Without PHOTON_API_KEY (or with PHOTON_MOCK=1) messages are only logged and stored, so the demo still works.
-import crypto from "node:crypto";
+import { Photon } from "@photon-ai/api";
 import { config } from "../config";
 import { read, update, id, now } from "../store";
 
-const API = "https://api.photon.codes/v1";
-
-export async function sendPhoton(text: string): Promise<void> {
-  const space = read().photonSpace ?? (config.photon.spaceId ? { spaceId: config.photon.spaceId } : undefined);
-  const mocked = config.photon.mock || !space;
-  update((db) => void db.messages.push({ id: id("msg"), channel: "photon", direction: "out", text, at: now(), mocked }));
-  if (mocked) {
-    console.log(`[photon:mock] ${text.slice(0, 120)}`);
-    return;
+export async function sendPhoton(text: string, key = id("msg")) {
+  const senderId = process.env.PHOTON_SENDER_ID || read().photonSpace?.senderId;
+  const spaceId = config.photon.spaceId;
+  const mocked = config.photon.mock || !spaceId || !senderId;
+  update(db => db.messages.push({id:key, channel:"photon", direction:"out", text, at:now(), mocked}));
+  if (mocked || !senderId) return;
+  const client = new Photon({ headers: {
+    Authorization: `Bearer ${config.photon.apiKey}`, "Photon-Version": "2026-07-01"
+  }});
+  try {
+    await client.projects.sendMessage({
+      path:{ id:config.photon.projectId }, headers:{idempotencyKey:key},
+      body:{spaceId, senderId, content:{type:"text",format:"plain",text}}
+    });
+  } catch {
+    update(db => { const msg = db.messages.find(m => m.id === key); if (msg) msg.failed = true; });
+    console.error("Photon delivery failed. Check the dashboard.");
   }
-  const res = await fetch(`${API}/projects/${config.photon.projectId}/messages`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.photon.apiKey}`,
-      "Photon-Version": "2026-07-01",
-      "Content-Type": "application/json",
-      "idempotency-key": crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      spaceId: space!.spaceId,
-      ...(space!.senderId ? { senderId: space!.senderId } : {}),
-      content: { type: "text", format: "plain", text },
-    }),
-  });
-  if (!res.ok) console.error(`[photon] send failed: HTTP ${res.status} ${await res.text()}`);
 }
 
-/** Shape of the `message.received` webhook event we rely on (only the fields we read). */
 export type PhotonEvent = {
   type: string;
-  data?: { object?: { id?: string; space?: { id?: string }; receivedBy?: { id?: string }; content?: { text?: string }; sender?: { id?: string } } };
+  data?: { projectId?: string; object?: { id?: string; space?: { id?: string }; receivedBy?: { id?: string };
+    content?: { type?:string; text?: string }; sentBy?: { kind?: string; id?:string }; platform?:string } };
 };
 
-/** Pull the text out of an inbound event and remember the conversation so updates go back to it. */
-export function recordPhotonInbound(evt: PhotonEvent): string | undefined {
+// A single synthetic family is pinned to its direct conversation. Never learn a new
+// recipient from an arbitrary inbound event, even with a valid webhook signature.
+export function recordPhotonInbound(evt: PhotonEvent) {
   const msg = evt.data?.object;
-  const text = msg?.content?.text;
-  if (evt.type !== "message.received" || !text) return undefined;
-  update((db) => {
-    if (msg?.space?.id) db.photonSpace = { spaceId: msg.space.id, senderId: msg.receivedBy?.id };
-    db.messages.push({ id: id("msg"), channel: "photon", direction: "in", text, from: msg?.sender?.id, at: now() });
+  const text = msg?.content?.text?.trim();
+  if (evt.type !== "message.received" || !text || !msg?.id || msg.sentBy?.kind !== "human" ||
+      msg.content?.type !== "text" || msg.platform !== "imessage" ||
+      !config.photon.spaceId || msg.space?.id !== config.photon.spaceId ||
+      evt.data?.projectId !== config.photon.projectId || !msg.receivedBy?.id ||
+      (process.env.PHOTON_SENDER_ID && msg.receivedBy.id !== process.env.PHOTON_SENDER_ID)) return;
+  const key = msg.id;
+  return update(db => {
+    if (db.messages.some(m => m.id === key)) return;
+    db.photonSpace = {spaceId:config.photon.spaceId,senderId:msg.receivedBy?.id};
+    db.messages.push({id:key,channel:"photon",direction:"in",text,at:now()});
+    return text;
   });
-  return text;
 }
