@@ -401,3 +401,154 @@ it("keeps a retired rehearsal private and accepts only the new question’s exac
   expect(await consumeRehearsal(event({ content }), apply)).toBe(true);
   expect(apply).toHaveBeenCalledExactlyOnceWith("2025550142");
 });
+
+function signed(payload: unknown) {
+  const body = JSON.stringify(payload),
+    id = "practice-hook";
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const key = Buffer.from("synthetic", "base64");
+  const signature = createHmac("sha256", key)
+    .update([id, timestamp, body].join("."))
+    .digest("base64");
+  return new Request("https://app.invalid/api/photon/webhook", {
+    method: "POST",
+    body,
+    headers: {
+      "webhook-id": id,
+      "webhook-timestamp": timestamp,
+      "webhook-signature": "v1," + signature,
+    },
+  });
+}
+
+const browserPath =
+  process.env.CHROME_PATH ||
+  (process.platform === "darwin"
+    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    : "/usr/bin/chromium");
+it.skipIf(!fs.existsSync(browserPath))(
+  "runs signed correction through the offline browser and asks once without authorizing an action",
+  async () => {
+    const { POST } = await import("@/app/api/photon/webhook/route");
+    const { practiceQuestion } = await import(
+      "@/lib/adapters/practice-question"
+    );
+    target({ askAfterCorrection: true, expectedSuffix: "0100" });
+    fs.writeFileSync(
+      file("shape.json"),
+      JSON.stringify({
+        types: ["email", "text", "tel", "checkbox", "textarea"],
+      }),
+    );
+    const checks: unknown[] = [];
+    const transport = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const body = await req.json();
+        checks.push([
+          req.method,
+          req.headers.get("idempotency-key"),
+          body,
+          stored("outcome.json").applied,
+        ]);
+        const identity = {
+          projectId,
+          platform: "imessage",
+          metadata: {},
+          details: {},
+        };
+        return Response.json(
+          {
+            ...identity,
+            id: "practice-question",
+            createdAt: at(),
+            updatedAt: at(),
+            deletedAt: null,
+            status: "dispatched",
+            timestamps: { dispatchedAt: at() },
+            space: {
+              ...identity,
+              id: pin.spaceId,
+              kind: "direct",
+              participantIds: [pin.personId, pin.senderId],
+            },
+            sentBy: {
+              ...identity,
+              id: pin.senderId,
+              kind: "agent",
+              handle: "assistant",
+            },
+            content: body.content,
+          },
+          { status: 202 },
+        );
+      },
+    );
+    vi.stubGlobal("fetch", transport);
+    for (let n = 0; n < 2; n++)
+      expect((await POST(signed(event()))).status).toBe(200);
+    expect(checks).toEqual([
+      [
+        "POST",
+        "rehearsal-" + messageHash,
+        {
+          spaceId: pin.spaceId,
+          senderId: pin.senderId,
+          content: { type: "text", format: "plain", text: practiceQuestion },
+        },
+        true,
+      ],
+    ]);
+    expect(practiceQuestion).toMatch(
+      /^Simulation only.*phone.*cleared.*resubmit.*\?/i,
+    );
+    expect(stored("question.json")).toMatchObject({
+      messageHash,
+      providerId: "practice-question",
+    });
+    for (const content of [
+      { type: "text", text: "yes" },
+      { type: "reaction", kind: "native", reaction: "like" },
+    ]) {
+      await POST(
+        signed(
+          event({
+            id: "response",
+            parentMessageId: "practice-question",
+            content,
+          }),
+        ),
+      );
+    }
+    expect(transport).toHaveBeenCalledOnce();
+    expect(read().messages).toHaveLength(0);
+  },
+  30000,
+);
+
+it.each([
+  "wrong number",
+  "failed validation",
+  "expired during check",
+  "uncertain send",
+  "retired target",
+])("does not repeat or send on %s", async (failure) => {
+  const question = await import("@/lib/adapters/practice-question");
+  const send = vi
+    .spyOn(question, "sendPracticeQuestion")
+    .mockRejectedValue(Error("unknown"));
+  target({
+    askAfterCorrection: true,
+    expectedSuffix: failure === "wrong number" ? "0191" : "0100",
+  });
+  apply.mockImplementationOnce(async () => {
+    if (failure === "expired during check") vi.advanceTimersByTime(301000);
+    if (failure === "retired target")
+      target({ parent: "new-target", retired: [parent] });
+    return failure !== "failed validation";
+  });
+  await consumeRehearsal(event(), apply, "signed-test");
+  await consumeRehearsal(event(), apply, "signed-test");
+  expect(send).toHaveBeenCalledTimes(failure === "uncertain send" ? 1 : 0);
+  expect(fs.existsSync(file("question.json"))).toBe(false);
+});

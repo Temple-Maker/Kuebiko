@@ -117,3 +117,7 @@ The public project moved to [Temple-Maker/Kuebiko](https://github.com/Temple-Mak
 Two live plant reminders were stopped manually before delivery. Neither sent an alert. An abbreviated cancellation had fallen through to a generic question that lost the previous receipt. Signed test messages now cover a short retraction, a named answer, a list request during a clarification, and a reply aimed at the wrong reminder. A new live cancellation remains unverified.
 
 The paired conversation showed read receipts. In a separate rehearsal, a previously verified correction cleared a simulated missing-number error. That check triggered a single practice question by iMessage, with no actionable approval or submission.
+
+## 14:59 · One-use correction check
+
+An opt-in simulation can now ask the parent a practice question when a fresh signed reply clears the missing-phone error on a disconnected copy. A question is never an approval. Replaying the message cannot repeat the check or the notification. A separate live verification is pending.

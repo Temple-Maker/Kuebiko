@@ -15,6 +15,7 @@ const target = z.strictObject({
     .string()
     .regex(/^01[0-9]{2}$/)
     .optional(),
+  askAfterCorrection: z.literal(true).optional(),
   owner: z.string().regex(/^[a-f0-9]{64}$/),
   createdAt: z.int().nonnegative(),
   expiresAt: z.int().positive(),
@@ -117,6 +118,7 @@ function publish(dir: string, name: string, json: string) {
 export async function consumeRehearsal(
   payload: unknown,
   apply: (digits: string) => Promise<boolean>,
+  verifiedWebhookId?: string,
 ): Promise<boolean> {
   const parent = (
     payload as { data?: { object?: { parentMessageId?: unknown } } } | null
@@ -133,6 +135,14 @@ export async function consumeRehearsal(
   }
   try {
     const stored = JSON.parse(raw);
+    // A practice question never becomes a real form authorization. Its
+    // provider ID is kept outside the live conversation and approval ledger.
+    const questionPath = path.join(dir, "question.json");
+    if (
+      fs.existsSync(questionPath) &&
+      JSON.parse(fs.readFileSync(questionPath, "utf8")).providerId === parent
+    )
+      return true;
     if (Array.isArray(stored?.retired) && stored.retired.includes(parent))
       return true;
     if (stored?.parent !== parent) return false;
@@ -156,7 +166,11 @@ export async function consumeRehearsal(
     const messageHash = createHash("sha256")
       .update(data.object.id)
       .digest("hex");
-    const claim = JSON.stringify({ messageHash, at: Date.now() });
+    const webhookHash =
+      t.askAfterCorrection && verifiedWebhookId
+        ? createHash("sha256").update(verifiedWebhookId).digest("hex")
+        : undefined;
+    const claim = JSON.stringify({ messageHash, webhookHash, at: Date.now() });
     publish(dir, "claim.json", claim);
     if (fs.readFileSync(file, "utf8") !== raw || !eligible(t, data))
       return true;
@@ -170,12 +184,34 @@ export async function consumeRehearsal(
     if (
       fs.readFileSync(path.join(dir, "claim.json"), "utf8") === claim &&
       fs.readFileSync(file, "utf8") === raw
-    )
+    ) {
       publish(
         dir,
         "outcome.json",
         JSON.stringify({ messageHash, at: Date.now(), applied }),
       );
+      // Off by default. Only an explicitly armed, one-time fictional
+      // correction can trigger this message, while still paired and fresh.
+      if (
+        applied &&
+        webhookHash &&
+        t.askAfterCorrection &&
+        t.expectedSuffix &&
+        !fs.existsSync(questionPath) &&
+        eligible(t, data)
+      ) {
+        const { sendPracticeQuestion } = await import("./practice-question");
+        if (fs.readFileSync(file, "utf8") !== raw || !eligible(t, data))
+          return true;
+        const providerId = await sendPracticeQuestion(t.owner, messageHash);
+        if (providerId)
+          publish(
+            dir,
+            "question.json",
+            JSON.stringify({ messageHash, at: Date.now(), providerId }),
+          );
+      }
+    }
   } catch {
     // An unreadable target, lost claim race or storage failure must never
     // fall through to chat logging or a second application attempt.

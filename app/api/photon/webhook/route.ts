@@ -33,10 +33,14 @@ export async function POST(req: Request) {
   // The optional, one-use rehearsal never records the correction as chat.
   // Only the exact signed reply to its dedicated simulation qualifies.
   if (
-    await consumeRehearsal(payload, async (digits) => {
-      const { applyReplica } = await import("@/lib/autonomy/field-copy");
-      return applyReplica(digits);
-    })
+    await consumeRehearsal(
+      payload,
+      async (digits) => {
+        const { applyReplica } = await import("@/lib/autonomy/field-copy");
+        return applyReplica(digits);
+      },
+      req.headers.get("webhook-id") ?? undefined,
+    )
   )
     return Response.json({ ok: true });
   const replyKey = "reply-" + req.headers.get("webhook-id");
