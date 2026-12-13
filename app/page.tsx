@@ -194,8 +194,44 @@ function isHttpsLink(line: string) {
 }
 
 const researchPrefix = "Web research · ";
+const publicCalendar =
+  /^https:\/\/cal\.com\/[a-z0-9][a-z0-9_-]{0,99}\/[a-z0-9][a-z0-9_-]{0,99}$/i;
+
+function researchFallback(lines: string[], firstCitation: number) {
+  // A public calendar can accompany research, including a separate block of
+  // verified slots. Keep each calendar beside its evidence. Other unscreened
+  // URLs stay plain and never expose a query in the conversation.
+  const calendars = lines.flatMap((line, index) =>
+    index > 0 &&
+    publicCalendar.test(line) &&
+    (index >= firstCitation ||
+      lines[index - 1].startsWith("Nothing has been booked."))
+      ? [index]
+      : [],
+  );
+  return lines.flatMap((line, index) => {
+    const calendar = calendars.indexOf(index);
+    if (calendar !== -1)
+      return [
+        "\n",
+        <a
+          className="reply-link"
+          key={index}
+          href={line}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Cal.com calendar{calendars.length > 1 && ` ${calendar + 1}`} ↗
+        </a>,
+      ];
+    const plain = isHttpsLink(line)
+      ? new URL(line).hostname
+      : line.replace(/(?:https?:\/\/|www\.)\S+/gi, "[link omitted]");
+    return index ? "\n" + plain : plain;
+  });
+}
+
 function isPublicSource(href: string) {
-  // The plain-link fallback also needs to exclude private app destinations.
   // Watch links and calendar downloads have their own trusted renderers.
   const url = new URL(href);
   if (typeof location !== "undefined" && url.hostname === location.hostname)
@@ -218,62 +254,59 @@ function researchReply({
   researchSources = [],
   researchLinks = [],
 }: ChatRecord) {
-  // Render only exact, trailing citations approved by the server. Never
-  // turn a URL embedded in prose or a quoted message into a source.
-  const standalone = researchSources.length === 1 && researchSources[0] === text;
-  const lines = text.split("\n");
-  const sources: string[] = [];
-  while (lines.length && isHttpsLink(lines.at(-1)!)) {
-    if (sources.length === 4) return text;
-    sources.unshift(lines.pop()!);
-  }
-  const answer = lines.join("\n");
+  // Keep the original message and exact approved destinations intact. The
+  // display prefix may already be absent on a split Photon reply.
+  const approved = new Set([...researchSources, ...researchLinks]);
+  const standalone = approved.size === 1 && approved.has(text);
+  const body = text.startsWith(researchPrefix)
+    ? text.slice(researchPrefix.length)
+    : text;
+  const lines = body.split("\n");
+  let end = lines.length;
+  while (end && /^https?:\/\/\S+$/i.test(lines[end - 1])) end--;
+  const answer = lines.slice(0, end).join("\n").trim();
+  const sources = lines.slice(end);
+
+  // Only a complete, screened citation group can produce links. A rejected
+  // research result can still display its prose without leaking URL queries.
   if (
     !sources.length ||
-    (!standalone && !answer.slice(researchPrefix.length).trim()) ||
+    sources.length > 4 ||
+    (!standalone && !answer) ||
     /https?:|www\./i.test(answer) ||
     !sources.every(
-      (s) =>
-        (researchSources.includes(s) || researchLinks.includes(s)) &&
-        isPublicSource(s),
+      (href) => approved.has(href) && isHttpsLink(href) && isPublicSource(href),
     )
   )
-    return text;
+    return researchFallback(lines, end);
 
+  const links = [...new Set(sources)].map((href) => ({
+    href,
+    domain: new URL(href).hostname.replace(/^www\.(?=.+\.)/, ""),
+  }));
   return (
     <>
       {answer && <span>{answer}</span>}
       <div className="research-sources" role="group" aria-label="Sources">
-        {[...new Set(sources)].map((href) => {
-          const { hostname, pathname } = new URL(href);
-          const chip = researchSources.includes(href) && !/[?#]/.test(href);
+        {links.map((link) => {
+          const { href, domain } = link;
+          const related = links.filter((other) => other.domain === domain);
+          const label =
+            related.length > 1
+              ? `${domain} · ${related.indexOf(link) + 1}`
+              : domain;
           return (
             <a
               key={href}
-              className={chip ? "source-chip" : "source-link"}
+              className="source-chip"
               href={href}
-              title={href}
+              aria-label={`${label}, opens in a new tab`}
               target="_blank"
               rel="noopener noreferrer"
               dir="ltr"
             >
-              {chip ? (
-                <span>
-                  <strong>
-                    {hostname.split(".").map((label, index, labels) => (
-                      <span key={index}>
-                        {label}
-                        {index < labels.length - 1 && "."}
-                        <wbr />
-                      </span>
-                    ))}
-                  </strong>
-                  {pathname !== "/" && <small>{pathname}</small>}
-                </span>
-              ) : (
-                href
-              )}
-              {chip && <span aria-hidden="true">↗</span>}
+              <span>{label}</span>
+              <span aria-hidden="true">↗</span>
             </a>
           );
         })}
@@ -321,14 +354,16 @@ function artifactReply({ channel, direction, text }: ChatRecord) {
 
 function replyText(message: ChatRecord) {
   const { text } = message;
+  const lastLine = text.slice(text.lastIndexOf("\n") + 1);
+  const schedule =
+    text.includes("\n") && publicCalendar.test(lastLine) && lastLine;
   if (
     text.startsWith(researchPrefix) ||
-    message.researchSources?.includes(text)
+    message.researchSources?.length ||
+    message.researchLinks?.length ||
+    (schedule && text.slice(0, -schedule.length).split("\n").some(isHttpsLink))
   )
     return researchReply(message);
-  const schedule = text.match(
-    /\n(https:\/\/cal\.com\/[a-z0-9][a-z0-9_-]{0,99}\/[a-z0-9][a-z0-9_-]{0,99})$/i,
-  )?.[1];
   // Discard the supplied host. The authenticated calendar route is local.
   const calendar = text.match(
     /\nhttps?:\/\/[^/\s]+(\/api\/calendar\?event=[A-Za-z0-9_-]{43})$/,

@@ -98,6 +98,7 @@ export type Message = {
   at: string;
   mocked?: boolean;
   providerId?: string;
+  researchLinks?: string[];
   callbackOffer?: import("./autonomy/consent").CallbackOffer;
   phoneOffer?: {host:string;number:string;answeredAt?:string};
   reactionTo?: string;

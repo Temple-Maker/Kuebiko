@@ -4,7 +4,7 @@ import { config } from "../config";
 import { read, update, id, now, type Message } from "../store";
 
 import { threadedTextBody } from "./photon-rich";
-import { photonParts } from "./photon-links";
+import { phoneResearch } from "./research-reply";
 
 export async function sendPhoton(
   text: string,
@@ -14,15 +14,29 @@ export async function sendPhoton(
     "notification" | "replyTo" | "privateKind" | "phoneOffer" | "callbackOffer"
   > = {},
 ) {
-  const phone = read().photonSpace;
+  const { photonSpace: phone, messages } = read();
   const senderId = process.env.PHOTON_SENDER_ID || phone?.senderId;
   const spaceId = config.photon.spaceId || phone?.spaceId;
   const mocked = config.photon.mock || !spaceId || !senderId;
   const rich = process.env.KUEBIKO_RICH_MESSAGES === "1";
-  const parts =
-    rich && !links.privateKind && !links.notification
-      ? photonParts(text, key, config.appUrl)
-      : [{ text, key }];
+  const research =
+    !links.privateKind &&
+    !links.notification &&
+    !links.callbackOffer &&
+    !links.phoneOffer &&
+    text.startsWith("Web research · ")
+      ? phoneResearch(
+          text,
+          key,
+          messages.find(
+            (m) =>
+              m.channel === "photon" &&
+              m.direction === "in" &&
+              m.id === links.replyTo,
+          )?.text ?? "",
+        )
+      : undefined;
+  const outgoing = research?.text ?? text;
   const client = mocked
     ? undefined
     : new Photon({
@@ -33,69 +47,67 @@ export async function sendPhoton(
           "Photon-Version": "2026-07-01",
         },
       });
-  for (const part of parts) {
-    const first = part.key === key;
-    // Claim every part before contacting Photon. A timeout must not replay
-    // the already-sent answer, or leak a second copy of a private summary.
-    const claimed = update((db) => {
-      if (db.messages.some((m) => m.id === part.key)) return false;
-      db.messages.push({
-        id: part.key,
-        channel: "photon",
-        direction: "out",
-        at: now(),
-        mocked,
-        text:
-          links.privateKind === "media"
-            ? "[Private attachment reply]"
-            : part.text,
-        ...(first ? links : {}),
-      });
-      return true;
+  // Claim one visible bubble before contacting Photon. The stored text
+  // is the exact reply, with public citations alongside it for later use.
+  const claimed = update((db) => {
+    if (db.messages.some((m) => m.id === key)) return false;
+    db.messages.push({
+      id: key,
+      channel: "photon",
+      direction: "out",
+      at: now(),
+      mocked,
+      text:
+        links.privateKind === "media" ? "[Private attachment reply]" : outgoing,
+      ...links,
+      ...(research?.researchLinks
+        ? { researchLinks: research.researchLinks }
+        : {}),
     });
-    if (!claimed) return;
-    if (!client || !spaceId || !senderId) continue;
-    try {
-      const body = rich
-        ? threadedTextBody(spaceId, senderId, part.text, links.replyTo)
-        : {
-            spaceId,
-            senderId,
-            content: {
-              type: "text" as const,
-              format: "plain" as const,
-              text: part.text,
-            },
-          };
-      if (!body) throw Error("No pinned recipient");
-      const sent = await client.projects.sendMessage({
-        path: { id: config.photon.projectId },
-        headers: { idempotencyKey: part.key },
-        body,
-      });
-      const providerId = sent?.id;
-      if (
-        typeof providerId !== "string" ||
-        !providerId ||
-        sent.status === "failed"
-      )
-        throw Error("No provider acceptance");
-      update((db) => {
-        const row = db.messages.find(
-          (m) => m.direction === "out" && m.id === part.key,
-        );
-        if (row) row.providerId = providerId;
-      });
-    } catch {
-      update((db) => {
-        const row = db.messages.find(
-          (m) => m.direction === "out" && m.id === part.key,
-        );
-        if (row) row.failed = true;
-      });
-      console.error("Photon delivery unconfirmed. Check the dashboard.");
-      return;
-    }
+    return true;
+  });
+  if (!claimed) return;
+  if (!client || !spaceId || !senderId) return;
+  try {
+    const body = rich
+      ? threadedTextBody(spaceId, senderId, outgoing, links.replyTo)
+      : {
+          spaceId,
+          senderId,
+          content: {
+            type: "text" as const,
+            format: "plain" as const,
+            text: outgoing,
+          },
+        };
+    if (!body) throw Error("No pinned recipient");
+    const sent = await client.projects.sendMessage({
+      path: { id: config.photon.projectId },
+      headers: { idempotencyKey: key },
+      body,
+    });
+    const providerId = sent?.id;
+    if (
+      typeof providerId !== "string" ||
+      !providerId ||
+      sent.status === "failed"
+    )
+      throw Error("No provider acceptance");
+    update((db) => {
+      const row = db.messages.find(
+        (m) => m.direction === "out" && m.id === key,
+      );
+      if (row) row.providerId = providerId;
+    });
+  } catch {
+    update((db) => {
+      const row = db.messages.find(
+        (m) => m.direction === "out" && m.id === key,
+      );
+      if (row) row.failed = true;
+    });
+    console.error("Photon delivery unconfirmed. Check the dashboard.");
+    return;
   }
 }
 

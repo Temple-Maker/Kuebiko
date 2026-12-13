@@ -147,3 +147,9 @@ A separate handset message began with an acknowledgment that hid a complete sche
 An ordinary greeting and a repeating request worked on the paired phone. The provider confirmed the first alert. A cancellation with two introductory phrases was missed. After verifying the signed request and matching the only active series, the operator stopped it before the second alert. Provider history showed no second delivery. Automatic cancellation on that phrasing still needs an independent handset check.
 
 The phone list drops a lone record number. A follow-up about the other items can explain the same owner’s past reminders. Signed tests cover the first alert, retraction, list and history. An email check now distinguishes a proposed dinner plan from an offer to revise the prose. The writer checks for a usable draft before showing it, with one formatting retry and no sending tools. A live model reached a preview using fictional details and simulated delivery. Forecast comparisons can use up to two reads and preserve disagreement. Forecast sources were simulated.
+
+## 15:39 · Reading a recommendation in Messages
+
+Florence replies with the recommendations in one message. Public sources stay with that answer. A follow-up asking for links uses the same sources without another search, and a reply to an older answer selects that answer’s sources. Links requested up front can appear with the answer. The web chat shows approved sources as short domain links.
+
+A live planner with fictional restaurant evidence produced two short recommendations. The signed test conversation used a simulated phone provider. Tests also cover preserving meaningful query parameters, removing tracking values, preventing duplicate replies and rejecting an unrelated thread. No test result was sent to a real phone.

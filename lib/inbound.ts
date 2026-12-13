@@ -1,3 +1,4 @@
+import { sourceReply } from "./personal/source-reply";
 import { personal, useConversation } from "./personal";
 import {
   webRecap,
@@ -56,6 +57,8 @@ export async function handleInboundText(
     const draft = await handleMailReply(text, origin);
     if (draft !== undefined) return draft;
   }
+  const sources = sourceReply(text, origin);
+  if (sources !== undefined) return sources;
   const previous = webRecap(text, origin);
   if (previous !== undefined) return previous;
   if (
