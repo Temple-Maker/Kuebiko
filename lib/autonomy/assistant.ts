@@ -1,5 +1,5 @@
 import { documentRequest } from "../artifacts/compose";
-import { draftContext, repeatDraft } from "./draft-context";
+import { draftContext, repeatDraft, fillDraftNames } from "./draft-context";
 import { locationContext, isLocationText } from "../personal/location";
 import { profileContext } from "../personal/profile";
 import { previewReservation } from "../personal/reservation";
@@ -22,6 +22,15 @@ import {
 } from "../personal/tasks";
 import { researchForAgent } from "../personal/research";
 import { overBudget, planSearch } from "./search";
+import {
+  askCity,
+  checkWeather,
+  noForecast,
+  unsolicitedForecast,
+  weatherClaim,
+  weatherRequest,
+  weatherTool,
+} from "./weather";
 import {
   mismatchedSlot,
   missingProvider,
@@ -303,8 +312,9 @@ function history(text: string, ctx: Context): Turn[] {
   const privateText =
     /@|Watch live|send to |confirm reservation|pair |\b(?:delivery|inbox|e-?mails?|mail|draft|profile|quiet hours|forget|preferences?|password|contact|follow[ -]?ups)\b|^\s*answer\s*:/i;
   const preference =
-    /\b(?:remember|i (?:now )?(?:prefer|like|enjoy|love|usually)|my budget is|your budget|you (?:prefer|enjoy|love|usually))\b|^(?:since |because )?you like\b/i;
-  const leads = /^Web research · |\?|\bor\b|(?:^|\s)(?:1[.)]|option 1)\s/i;
+    /\b(?:remember|i (?:now )?(?:prefer|like|enjoy|love|usually)|my budget is|your budget|you (?:prefer(?:red)?|enjoy(?:ed)?|loved?|liked?|usually))\b/i;
+  const options =
+    /^Web research · |\b(?:or|versus|vs)\b|(?:^|\s)(?:1[.)]|option 1)\s|(?:^|\s)[-•*] [\s\S]+?\s[-•*] /i;
   const recent: Turn[] = [];
   let remaining = 10;
   for (let i = log.length - 1; i > cutoff && remaining > 0; i--) {
@@ -317,14 +327,23 @@ function history(text: string, ctx: Context): Turn[] {
       isLocationText(m.text)
     )
       continue;
-    if (m.direction === "out" && i < revision) continue;
-    if (m.direction === "out" && i < budgetChange && !leads.test(m.text))
-      continue;
+    const revised = m.direction === "out" && i < revision;
+    if (
+      revised &&
+      (m.notification || m.phoneOffer || m.callbackOffer || m.reactionTo ||
+        /\b(?:approvals?|approve|deny|confirm|submit|send|callback)\b|^\s*(?:subject|from|to)\s*:/im.test(m.text))
+    ) continue;
 
-    // Keep the goal in “I like jazz. Plan a night out.” Only validated
-    // preferences belong in model context, via profileContext().
-    let content = m.text
-      .split(/(?<=[.!?])\s+|,\s+(?=my budget is\b)/i)
+    // Remove the old rationale from “Since you prefer X, try A or B”.
+    // Only validated preferences belong in context, via profileContext().
+    const source = revised
+      ? m.text.replace(
+          /\b(?:since|because|as) you (?:prefer(?:red)?|liked?|enjoy(?:ed)?|loved?|usually)\b[^,.!?\n]{1,120},\s*/gi,
+          "",
+        )
+      : m.text;
+    let content = source
+      .split(/(?<=[.!?])\s+|(?<!actually),\s+(?=my budget is\b|i (?:now )?(?:prefer|like|enjoy|love|usually)\b)/i)
       .filter((part) => {
         const rest =
           m.direction === "in"
@@ -338,6 +357,13 @@ function history(text: string, ctx: Context): Turn[] {
       .join(" ")
       .replace(/https?:\/\/\S+/gi, "[link]")
       .trim();
+    // Compare the original choices under the new preference. An isolated
+    // question or recommendation can itself be an echo of the old preference.
+    if (
+      m.direction === "out" &&
+      (revised || (i < budgetChange && !content.includes("?"))) &&
+      !options.test(content)
+    ) continue;
     // Keep the original goal, option order and open questions, without
     // reintroducing an earlier price or spending limit as a constraint.
     if (i < budgetChange)
@@ -386,6 +412,20 @@ export async function requestedDocument(text: string, ctx: Context) {
   const { createDocument } = await import("../artifacts");
   return createDocument(text, ctx, material, id("document"));
 }
+// A rejected proposal gives no evidence about the user's actual list.
+// Ask about the part of the request that failed, using their words only.
+function organizeClarification(text: string) {
+  if (/\b(?:cancel|stop|remove|delete|never ?mind|nvm)\b/i.test(text))
+    return /\bremind(?:er|ers|ing)?\b/i.test(text)
+      ? "Which reminder should I stop? I left the others alone."
+      : "What did you want to cancel? I left everything in place.";
+  if (/\b(?:finish(?:ed)?|done|complete|check off)\b/i.test(text))
+    return "Which task did you finish?";
+  if (/\b(?:remind(?:er|ers)?|nudge|ping)\b/i.test(text))
+    return "I haven’t set a reminder yet. When should I remind you?";
+  return "What would you like me to keep on your list?";
+}
+
 export async function converse(text: string, ctx: Context): Promise<string> {
   if (isLocationText(text))
     return "I can use a pin only when you share it on your paired phone.";
@@ -396,16 +436,18 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   if (isWebStatusQuestion(text)) return webStatusFallback;
   if (missingProvider(text))
     return "Which provider or clinic should I use? You can also send a public appointment link.";
+  const writing = draftContext(text, ctx);
+  if (writing) {
+    const local = repeatDraft(writing.input) ?? fillDraftNames(writing.input);
+    if (local) return local;
+  }
   if (!reserveTurn())
     return "I’ve reached today’s assistant limit. Saved tasks and existing decisions are still available.";
   const session = id("chat"),
     sites = savedSites();
   // Keep a writing session separate from mail delivery. A correction or
   // request to see the draft gets the writing exchange and no action tools.
-  const writing = draftContext(text, ctx);
   if (writing) {
-    const copy = repeatDraft(writing.input);
-    if (copy) return copy;
     try {
       const draft = await think(writing.instruction, writing.input, []);
       await metric(
@@ -438,12 +480,14 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   const reminderTurn =
     !emailTurn && ctx.by === "photon" && eligibleReminderTurn(text);
   const input: Turn[] = emailTurn || reminderTurn ? [] : history(text, ctx);
+  const forecast = !emailTurn && !reminderTurn && weatherRequest(text, input);
   input.push({ role: "user", content: text });
   const system = reminderTurn
     ? "Help schedule the reminder this parent just requested. Use only the current message. Preserve all timing details and the complete task. If any detail is missing or contradictory, ask a single natural question. Never imply a reminder has been set."
     : [
-        "You are Florence, a resourceful personal assistant in a private conversation. Understand ordinary language. You choose and combine tools as needed. Answer simple questions, jokes, writing and brainstorming directly. Do not turn casual chat into instructions for operating software. Plain text for iMessage. No Markdown markup. Default under 700 characters unless asked for depth.",
-        "Use recent conversation for references and constraints. Resume unfinished plans at the missing fact. Treat earlier findings as leads, never permission for action.",
+        "You are Florence, a resourceful personal assistant in a private conversation. Text like someone who knows what you’re working on together. Lead with the useful part. Match the user's tone. Skip introductions, recaps, praise and stock offers to help. You choose and combine tools as needed. Answer simple questions, jokes, writing and brainstorming directly. Do not turn casual chat into instructions for operating software. Plain text for iMessage. No Markdown markup. Default under 700 characters unless asked for depth.",
+        "Keep track of the current goal, draft and options. Interpret a short follow-up as an answer or edit when the context is clear. Keep the parts that still fit and apply the correction directly. If one necessary detail is missing, ask just for that detail in plain language. When a plan stalls, use what you learned to try another safe route yourself. If blocked, say what you could verify and give the most useful next step. Never turn an action into a menu of commands. Treat earlier findings as leads, never permission for action.",
+        "Before answering, decide whether the answer depends on a changing fact. Check it with the appropriate read tool this turn. An unrelated citation or an old answer is not evidence. If a check fails, state what remains unknown. Never infer weather from a packing note, umbrella, or rainy-day activity. Keep casual conversation useful without a lookup or a prediction.",
         "A casual mention of something to do is conversation. Offer practical help without implying it is on a list. Only the organizer can report saved tasks, reminders, cancellations or an empty list. Chat history cannot establish list contents.",
         "You have at most three reads. Keep goal equal to the user's overall objective on every lookup. For planning, recommendations and finding a suitable option, use find_option even while checking the first choice or resolving missing details. Use check_only for a factual question or when alternatives are excluded. No booking still permits public research.",
         "Verify preferences against hard constraints. If a preference fails, change strategy. When no promising lead was named, use find_matches by category and decisive filters. Carry the original limitUSD, quantity and comparison on each lookup. The tool computes the unit ceiling. Never repeat a dollar limit in criteria or query. Prefer free options if allowed. For missing evidence keep the public subject unchanged and target a primary source. Honor limits on alternatives.",
@@ -465,7 +509,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   let last = "",
     consulted = false,
     pendingAction = false;
-  const attempts = new ReadAttempts(text);
+  const attempts = new ReadAttempts(forecast ? forecast + " " + text : text);
   let lastChecked = "",
     priceConflict = "",
     seekMatch = false,
@@ -482,6 +526,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
     : emailTurn
       ? tools.filter((t) => t.name === "email")
       : tools.filter((t) => t.name !== "email");
+  if (forecast) options = [weatherTool];
   try {
     for (let i = 0; i < 5; i++) {
       const retry = (attempts.retrySearch || seekMatch) && options.length > 0;
@@ -494,7 +539,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         system + "\n" + attempts.hint,
         input,
         allowed,
-        retry,
+        retry || (!!forecast && i > 0),
       );
       const { call, args: a } = choice;
       if (call && !allowed.some((t) => t.name === call.name))
@@ -509,6 +554,13 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         session,
       );
       if (!call) {
+        if (forecast) {
+          if (/\b(?:which|what|where)\b.*\b(?:city|town|area|location|checking|forecast|based|located)\b.*\?/i.test(choice.text))
+            return askCity;
+          if (i > 0) return noForecast;
+          attempts.hint = "This decision needs a current forecast. Check it with weather now. If no public city is given, leave place empty.";
+          continue;
+        }
         if (reminderTurn)
           return "I haven’t set a reminder yet. What should I remind you about, when, and how often?";
         const prose = choice.text
@@ -527,6 +579,16 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           )
             return "I haven’t changed your task list. What would you like help with?";
           return "I don’t have a verified result for that action yet.";
+        }
+        if (weatherClaim(prose, text)) {
+          // Revise unsolicited speculation once, without opening a lookup or
+          // authorizing an action. Never feed the invented forecast back.
+          if (i === 0 && !emailTurn) {
+            options = [];
+            attempts.hint = "Respond to the user's actual message without assuming current conditions or making a weather prediction.";
+            continue;
+          }
+          return attempts.best || "I haven’t verified the weather.";
         }
         if (schedules.length && mismatchedSlot(prose, schedules)) {
           const hours = reports.findLast((report) =>
@@ -564,6 +626,10 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         "calendar",
       ].includes(tool);
       switch (tool) {
+        case "weather":
+          if (!forecast) return noForecast;
+          result = await checkWeather(forecast, text, a.place, attempts);
+          break;
         case "prepare_reservation":
           result = await previewReservation(text, ctx, a.start);
           break;
@@ -585,6 +651,8 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           );
           if (isLocationText(question) || Object.values(a).some(isLocationText))
             return "Which city or neighborhood should I use for the search?";
+          if (unsolicitedForecast(question, text))
+            return "I haven’t checked the weather.";
           result = await attempts.run(
             tool,
             question,
@@ -720,9 +788,10 @@ export async function converse(text: string, ctx: Context): Promise<string> {
       }
       last =
         result ||
-        (tool === "organize"
-          ? "I haven’t changed your list. Which task or reminder did you mean?"
-          : "I need a little more detail to do that.");
+        (tool === "organize" ? organizeClarification(text)
+          : tool === "email" ? "I haven’t sent anything. Who is the email for?"
+          : tool === "prepare_reservation" ? "Which opening works for you?"
+          : "I couldn’t work that out from your message. Can you tell me a little more?");
       await metric("tool", { name: tool, returned: !!result }, session);
       if (
         final ||
@@ -758,6 +827,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
     }
   } catch {
     await metric("failure", { consulted }, session);
+    if (forecast) return noForecast;
     if (pendingAction)
       return "I couldn’t verify the outcome. Please check whether it went through before trying again.";
   }
@@ -766,6 +836,6 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   return (
     attempts.best ||
     last ||
-    "I couldn’t reach my planner. I haven’t confirmed an action. Please try again."
+    "I had trouble picking that up. Could you try again in a moment?"
   );
 }

@@ -244,6 +244,8 @@ function statement(part: string) {
 function topic(value: string) {
   if (budget.test(value)) return "budget";
   if (zone.test(value)) return "time zone";
+  if (/^(?:indoors?|outdoors?|inside|outside)(?: (?:activities|outings|places|spots))?$/.test(value))
+    return "setting";
   if (/\b(?:replies|responses|answers|summaries|explanations)\b/.test(value))
     return "style";
   if (/\b(?:mornings?|afternoons?|evenings?|weekdays?|weekends?|appointments|meetings|slots)\b/.test(value))
@@ -330,7 +332,7 @@ export function handleProfileText(text: string, ctx: Context): string | undefine
         .replace(/ +(?:pacific|pt)$/i, "").split(/\s*(?:to|[-–—])\s*/i);
       const [start, end] = hours.map(parseHour);
       if (hours.length !== 2 || start == null || end == null || start === end)
-        return "Choose two different whole hours, like “quiet hours 10 pm to 8 am” Pacific.";
+        return "When should I start and stop keeping quiet? I can use whole hours in Pacific time.";
       return change(ctx, ({ settings }) => {
         settings.quietStart = start;
         settings.quietEnd = end;

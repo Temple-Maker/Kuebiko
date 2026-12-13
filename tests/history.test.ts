@@ -213,3 +213,62 @@ it("distinguishes a selection from a preference beginning with an ordinal", asyn
   expect(JSON.stringify(input)).toMatch(/train or ferry.*I like the second option/);
   expect(JSON.stringify(input)).not.toMatch(/first class|\$90/i);
 });
+
+it.each(["web", "photon"] as const)(
+  "compares the same outings on the %s preference correction itself",
+  async (by) => {
+    const channel = by === "web" ? "console" : "photon";
+    log("in", "I prefer outdoors. Plan an outing for two on Saturday.", channel);
+    log("out", "Still want something outdoors?", channel);
+    log("out", "Web research · Since you prefer outdoors, 1. Elm Park has a trail. 2. Harbor Museum has galleries. Parking still unverified.\nhttps://example.org/private", channel);
+    const { input } = await plan("Actually, I prefer indoors. Which one fits?", by);
+    const history = JSON.stringify(input);
+    expect(history).toMatch(/outing for two on Saturday.*1\. Elm Park.*2\. Harbor Museum.*Parking still unverified.*prefer indoors/i);
+    expect(history).not.toMatch(/outdoors|example\.org|https?:\/\//i);
+  },
+);
+
+it.each([
+  "Would you prefer Elm Park or River Walk?",
+  "• Elm Park\n• River Walk",
+  "• Elm Park.\n• River Walk.",
+  "1) Elm Park\n2) River Walk",
+])("keeps the choices in order on the next turn after a correction: %s", async (options) => {
+  log("in", "Plan a weekend outing. I like jazz.");
+  log("out", options);
+  log("in", "Actually, I prefer museums now. Which one fits?");
+  log("out", "I can check the weekend hours.");
+  const { input } = await plan("Check the second one.");
+  const history = JSON.stringify(input);
+  expect(history).toMatch(/weekend outing.*Elm Park.*River Walk.*Which one fits.*second one/i);
+  expect(history).not.toMatch(/jazz/i);
+});
+
+it("keeps a selection through changing preferences and budget without replaying private options", async () => {
+  log("out", "Would you like Old Pier or Old Market?");
+  log("in", "Please forget my preferences.", "photon");
+  log("out", "Inbox: Private Harbor or Private Plaza?");
+  log("out", "Would you like Other Plaza or Other Garden?", "photon");
+  log("out", "Web research · Private Pier or Private Park?");
+  update(({ messages }) => { messages.at(-1)!.privateKind = "location"; });
+  log("in", "Plan for two under $80. I prefer outdoors.");
+  log("out", "You prefer outdoors. 1. Elm Park. 2. River Walk costs $80.");
+  log("in", "I like the second one.");
+  log("out", "Shall I send an approval or wait?");
+  const { input } = await plan("Actually, I prefer indoors. My budget is $40. Is that still a fit?");
+  const history = JSON.stringify(input);
+  expect(history).toMatch(/Plan for two.*Elm Park.*River Walk.*second one.*\$40/i);
+  expect(history).not.toMatch(/Old Pier|Old Market|Private|Other|outdoors|\$80|approval/i);
+});
+
+it("preserves the goal and caveat while dropping echoed preferences and private notifications", async () => {
+  log("in", "Plan for Sunday afternoon, I prefer outdoors.");
+  log("out", "Should I choose Private Pier or Private Bay?");
+  update(({ messages }) => {
+    messages.at(-1)!.notification = { runId: "synthetic", purpose: "approval" };
+  });
+  log("out", "Web research · You liked the outdoors. 1. Hill Park. 2. Art Center. Accessibility still unclear.");
+  const { input } = await plan("Actually, I prefer indoors. Which one fits?");
+  expect(JSON.stringify(input)).toMatch(/Sunday afternoon.*Hill Park.*Art Center.*Accessibility still unclear/i);
+  expect(JSON.stringify(input)).not.toMatch(/outdoors|Private/i);
+});

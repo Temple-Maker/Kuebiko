@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { prepareDraftEmail } from "../personal/contacts";
-import { recentDraft } from "./draft-context";
+import { missingDraftAddress, recentDraft } from "./draft-context";
 import type { Context } from "./state";
 
 // A request to use text Florence already wrote can prepare a preview only.
@@ -51,8 +51,12 @@ export function draftRecipient(text: string) {
 }
 
 export function reviewRecentEmail(text: string, ctx: Context) {
-  if (!text.includes("@")) return;
-  const recipient = draftRecipient(text);
+  if (!text.includes("@")) return missingDraftAddress(text, ctx);
+  const address = text.replace(/[.!?]$/, "");
+  const answer = z.email().max(254).safeParse(address).success;
+  const recipient = answer
+    ? { address, name: undefined }
+    : draftRecipient(text);
   if (!recipient) {
     if (
       /(?:drafted|wrote|above|previous draft|(?:send|email) (?:it|that|this) to)/i.test(
@@ -66,6 +70,8 @@ export function reviewRecentEmail(text: string, ctx: Context) {
   if (ctx.by !== "photon")
     return "I can review this with you on your paired phone. Nothing was sent.";
   const draft = recentDraft(text, ctx);
+  if (answer && !draft)
+    return "I have the address. Which email did you want to send? Nothing was sent.";
   if (!draft)
     return "I couldn’t match that to a recent draft in this conversation. Which message did you want to use? Nothing was sent.";
   if (/\[[^\]]+\]|\{[^}]+\}/.test(draft.subject + " " + draft.body))

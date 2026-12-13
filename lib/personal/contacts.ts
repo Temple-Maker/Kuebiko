@@ -13,7 +13,7 @@ import { matchesInbound } from "./tasks";
 const ttl = 5 * 60_000;
 const subject = "A note from Florence";
 const noMatch =
-  "I couldn’t match that reply to a current contact draft. Nothing sent.";
+  "I couldn’t match that reply to a current email draft. Nothing sent.";
 const uncertain =
   "Delivery is unconfirmed. Check sent mail before drafting again. I won’t retry.";
 const hash = (...parts: string[]) =>
@@ -160,7 +160,7 @@ async function submit({ from, to, subject, body, id }: Submission) {
     )
       return "Primitive reported that the email failed. I won’t retry.";
     if (status === "delivered")
-      return "Primitive confirmed delivery of your contact email.";
+      return "Primitive confirmed delivery of your email.";
     if (
       ["submitted_to_agent", "queued", "deferred", "wait_timeout"].includes(
         status,
@@ -177,7 +177,7 @@ const timestamp = z.iso.datetime({ offset: true });
 const providerId = /^[A-Za-z0-9_-]{1,180}$/;
 const invalidBody = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const blocked =
-  "There’s another decision waiting. I’ll leave the contact email unsent.";
+  "There’s another decision waiting. I’ll leave this email unsent.";
 const messageKey = (from: string, to: string, title: string, body: string) =>
   hash(from, to.toLowerCase(), title, body);
 const binding = (
@@ -242,7 +242,7 @@ function addressedTo(text: string, to: string) {
     after = text.slice(index + to.length);
   return (
     (!before || /[ (:]$/.test(before)) &&
-    /^(?:[.,!?)]?(?: |$))/.test(after) &&
+    /^[.!?]?$/.test(after) &&
     !/\b(?:cc|bcc|forward|instead|unless|never ?mind|hold off|do not send|don['’]?t send)\b/i.test(
       before + " " + after,
     )
@@ -274,7 +274,7 @@ function plainEmail({ subject, body }: ExplicitEmail) {
     /\b(?:https?|ftp|mailto|tel|www) *[:.]|[\p{L}\p{N}][.。]\p{L}{2,}/u.test(
       prose,
     ) ||
-    /\b(?:wire|wiring|pay(?:ments?|ing)?|paid|money|cash|transfers?|remit|funds?|fees?|invoices?|prices?|refunds?|deposits?|withdraw|bank|routing|iban|swift|venmo|paypal|zelle|crypto|bitcoin|btc|usd|eur|gbp|dollars?|euros?|pounds?)\b/.test(
+    /\b(?:wire|wiring|pay(?:ments?|ing)?|paid|money|cash|transfers?|remit|funds?|fees?|invoices?|prices?|refunds?|deposits?|withdraw|bank|routing|iban|swift|venmo|paypal|zelle|crypto|bitcoin|btc|usd|eur|gbp|dollars?|euros?|pounds?|bucks?|cents?|reimburse(?:ment)?|charges?)\b|\d(?:usd|eur|gbp)\b/.test(
       prose,
     ) ||
     /\b(?:pass[- ]?(?:words?|codes?|phrases?|keys?)|secrets?|credentials?|tokens?|bearer|otp|pin|ssn|cvv|cvc|codes?|social security|(?:api|private|access)[- ]?keys?|seed phrase|recovery phrase|account number|credit card|debit card)\b|\bsk-|(?:\d[ .-]?){6}|[a-z0-9-]{28,}/.test(
@@ -294,16 +294,38 @@ function explicitPreview(mail: ExplicitEmail) {
   ].join("\n");
 }
 
-function explicitBinding(phone: string, from: string, mail: ExplicitEmail) {
-  return hash(
-    "explicit",
-    phone,
+// Use the same proposal for display, consent checks and final submission.
+// The saved contact fingerprint also supports drafts from earlier releases.
+function proposal(
+  phone: string,
+  from: string,
+  mail: ExplicitEmail | (Contact & { body: string }),
+) {
+  if ("to" in mail) {
+    const shown = explicitPreview(mail);
+    return {
+      from,
+      to: mail.to,
+      title: mail.subject,
+      shown,
+      fingerprint: hash(
+        "explicit",
+        phone,
+        from,
+        mail.to,
+        mail.subject,
+        mail.body,
+        shown,
+      ),
+    };
+  }
+  return {
     from,
-    mail.to,
-    mail.subject,
-    mail.body,
-    explicitPreview(mail),
-  );
+    to: mail.address,
+    title: subject,
+    shown: preview(mail, mail.body),
+    fingerprint: binding(phone, from, mail, mail.body),
+  };
 }
 
 // Share the language of ordinary replies across mail previews, while
@@ -413,19 +435,16 @@ function currentDraft(db: DB, state: State, now: number) {
   )
     return;
   const from = sender.address;
-  let to: string, title: string, shown: string;
+  let details: ReturnType<typeof proposal>;
   if (draft.kind === "explicit") {
     if (
       !directEnabled() ||
       !z.email().max(254).safeParse(draft.to).success ||
       draft.to.toLowerCase() === from ||
-      !plainEmail(draft) ||
-      explicitBinding(phone, from, draft) !== draft.binding
+      !plainEmail(draft)
     )
       return;
-    to = draft.to;
-    title = draft.subject;
-    shown = explicitPreview(draft);
+    details = proposal(phone, from, draft);
   } else {
     if (
       (draft.kind !== undefined && draft.kind !== "contact") ||
@@ -437,14 +456,12 @@ function currentDraft(db: DB, state: State, now: number) {
     if (
       !recipient ||
       recipient.alias !== draft.alias ||
-      recipient.address.toLowerCase() === from ||
-      binding(phone, from, recipient, draft.body) !== draft.binding
+      recipient.address.toLowerCase() === from
     )
       return;
-    to = recipient.address;
-    title = subject;
-    shown = preview(recipient, draft.body);
+    details = proposal(phone, from, { ...recipient, body: draft.body });
   }
+  if (details.fingerprint !== draft.binding) return;
   const records = state.recent.filter((r) => r.code === draft.code);
   if (
     records.length !== 1 ||
@@ -452,7 +469,7 @@ function currentDraft(db: DB, state: State, now: number) {
     records[0].at !== draft.created
   )
     return;
-  return { from, to, title, shown, draft, record: records[0] };
+  return { ...details, draft, record: records[0] };
 }
 
 type Review = NonNullable<ReturnType<typeof currentDraft>>;
@@ -464,13 +481,13 @@ function acceptedParent(
   review: Review,
   answer?: Message,
   like?: string,
-  explicit = false,
+  allowInterveningTexts = false,
 ) {
   const { draft, shown: expected, record } = review;
   const thread = db.messages.filter((m) => m.channel === "photon");
   // A legacy confirmation or a withdrawal may identify the proposal even
   // with intervening texts. It must still be the latest outbound question.
-  const m = explicit
+  const m = allowInterveningTexts
     ? thread.findLast((row) => row.direction === "out")
     : thread.at(answer ? -2 : -1);
   if (
@@ -707,9 +724,7 @@ function prepare(
     input,
     now,
     { alias: recipient.alias, body },
-    binding(phone, from, recipient, body),
-    messageKey(from, recipient.address, subject, body),
-    preview(recipient, body),
+    proposal(phone, from, { ...recipient, body }),
   );
 }
 
@@ -719,12 +734,11 @@ function stage(
   input: Message,
   now: number,
   content: Content,
-  fingerprint: string,
-  message: string,
-  shown: string,
+  { from, to, title, fingerprint, shown }: ReturnType<typeof proposal>,
 ) {
   const sentAt = input.photonOrigin!.sentAt;
   const key = hash(fingerprint, String(Date.parse(sentAt)));
+  const message = messageKey(from, to, title, content.body);
   if (state.recent.some((r) => r.request === key || r.submitted === message))
     return "I already saw this email request. I won’t send it twice.";
   if (anotherDecision(db, now)) return blocked;
@@ -782,16 +796,7 @@ export function prepareDraftEmail(
           return "I can only send a simple, plain-text email without links, attachments, payment details or secrets. Nothing sent.";
         if (currentDraft(db, state, now))
           return "There’s already an email draft waiting. I haven’t replaced it.";
-        return stage(
-          db,
-          state,
-          input,
-          now,
-          mail,
-          explicitBinding(phone, from, mail),
-          messageKey(from, to, subject, body),
-          explicitPreview(mail),
-        );
+        return stage(db, state, input, now, mail, proposal(phone, from, mail));
       }),
     );
   } catch {

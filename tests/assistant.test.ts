@@ -365,6 +365,8 @@ it.each([
   "I’ve saved those tasks.",
   "Saved!",
   "Added task 1. Sort the mail.",
+  "I added “sort the mail” to your list.",
+  "I checked “sort the mail” off your list.",
   "Task #1 marked as done.",
   "Your list includes both.",
   "Open tasks\n1. Sort the mail\n2. Pack a lunch",

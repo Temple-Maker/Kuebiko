@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Photon } from "@photon-ai/api";
 import { z } from "zod";
 import { config } from "../lib/config";
+import { reminderAlert, reminderReceipt } from "../lib/personal/reminder-copy";
 import { matchesInbound, pairing } from "../lib/personal/tasks";
 import { read, type DB, type Message } from "../lib/store";
 
@@ -94,13 +95,14 @@ function evidence(db: Ledger) {
     (m) => m.replyTo === request.id && m.privateKind !== "reaction",
   );
   const ack = replies[0];
-  const body = "Reminder · " + item.text;
+  const legacyBody = "Reminder · " + item.text;
+  const body = reminderAlert(item.text);
   const sends = db.messages.filter(
     (m) =>
       m.id === "reminder_" + item.source ||
       (m.channel === "photon" &&
         m.direction === "out" &&
-        m.text === body &&
+        (m.text === body || m.text === legacyBody) &&
         Date.parse(m.at) >= received),
   );
   const reminder = sends[0];
@@ -121,8 +123,8 @@ function evidence(db: Ledger) {
   if (
     replies.length !== 1 ||
     !accepted(ack) ||
-    ack.text !==
-      `Reminder ${rows.length} set for ${pacific.format(due)}. ${item.text}`
+    (ack.text !== reminderReceipt(item) &&
+      ack.text !== `Reminder ${rows.length} set for ${pacific.format(due)}. ${item.text}`)
   )
     return "unmatched_ack";
   if (
@@ -130,7 +132,7 @@ function evidence(db: Ledger) {
     !accepted(reminder) ||
     reminder.replyTo ||
     reminder.id !== "reminder_" + item.source ||
-    reminder.text !== body ||
+    (reminder.text !== body && reminder.text !== legacyBody) ||
     new Set([request.id, ack.providerId, reminder.providerId]).size !== 3
   )
     return "unmatched_send";

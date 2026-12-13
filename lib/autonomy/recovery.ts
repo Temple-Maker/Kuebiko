@@ -43,6 +43,7 @@ function listClaim(reply: string, request: string) {
     .replace(/\bthey're /gi, "they are ")
     .replace(/\b(?:i've|i have|we've|we have) /gi, "I ");
   const change =
+    /\b(?:i|we) (?:added|checked|took|crossed) .{1,510} (?:to|off) (?:your|the) (?:task |todo )?list\b/i.test(prose) ||
     /\b(?:i|we) (?:saved(?! \$)|recorded|logged|checked off|marked (?:it|that|task)|cancell?ed|deleted|removed|rescheduled|cleared|set (?:up )?(?:your|the|a) reminder)\b/i.test(prose) ||
     /^(?:saved(?! \$)|added|recorded|logged|checked off|(?:cancell?ed|removed|deleted|scheduled|completed|set) (?:your |the |a )?(?:task|reminder))\b/i.test(prose) ||
     /\b(?:tasks?|reminders?) (?:#?\d+ )?(?:marked (?:as )?(?:done|complete)|completed?|done|saved|added|cancell?ed|deleted|rescheduled|removed)\b/i.test(prose) ||

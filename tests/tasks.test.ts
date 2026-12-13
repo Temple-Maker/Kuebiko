@@ -185,7 +185,7 @@ it.each([
     expect(await dispatch(send, due - 1)).toBe(0);
     expect(await dispatch(send, due)).toBe(1);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0][0].endsWith(title)).toBe(true);
+    expect(send.mock.calls[0][0]).toBe("Time to " + title + ".");
   },
 );
 
@@ -200,7 +200,7 @@ it("keeps only the title and counts two minutes from the signed phone time", asy
   await chat(casualReminder, source);
   expect(await dispatch(send, sentAt + 119_999)).toBe(0);
   expect(await dispatch(send, sentAt + 120_000)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · water my plants");
+  expect(send.mock.calls[0][0]).toBe("Time to water your plants.");
   expect(await dispatch(send, sentAt + 240_000)).toBe(0);
   expect(send).toHaveBeenCalledTimes(1);
 });
@@ -234,7 +234,7 @@ it.each<[string, string, number]>([
   expect(counts[0] + counts[1]).toBe(1);
   expect(await poll(due + 2 * minute - 1)).toBe(0);
   expect(await poll(due + 2 * minute)).toBe(1);
-  const body = "Reminder · " + title;
+  const body = title === "stretch" ? "Time to stretch." : "Time to water your plants.";
   expect(send.mock.calls.map(([message]) => message)).toEqual([body, body]);
   expect(new Set(send.mock.calls.map(([, id]) => id)).size).toBe(2);
 });
@@ -283,11 +283,11 @@ it.each([
   "Remind me every 2 minutes for three times to water my plants",
   "Please remind me to water my plants in 2 minutes and then every 2 minutes for a total of 3 times",
 ])("honors the complete bounded request “%s”", async (text) => {
-  expect(await phone(text)).toMatch(/3 remaining/);
+  expect(await phone(text)).toMatch(/3 times total/);
   for (const n of [2, 4, 6]) expect(await poll(start + n * minute)).toBe(1);
   expect(await poll(start + 8 * minute)).toBe(0);
   expect(send.mock.calls.map(([body]) => body)).toEqual(
-    Array(3).fill("Reminder · water my plants"),
+    Array(3).fill("Time to water your plants."),
   );
 });
 
@@ -715,7 +715,7 @@ it("releases the lock before sending and honors a cancellation during the first 
     return true;
   });
   expect(await dispatch(send)).toBe(1);
-  expect(cancel).toMatch(/canceled reminder 2/i);
+  expect(cancel).toMatch(/canceled the reminder to buy tickets/i);
   expect(send).toHaveBeenCalledTimes(1);
   expect(await dispatch(send)).toBe(0);
 });
@@ -763,7 +763,7 @@ it("accepts single list and numbered actions while preserving their targets", as
     "invitations",
   );
   expect(await tool("Mark task #1 as done", web, "Complete task 1")).toMatch(
-    /completed/i,
+    /checked “mail the invitations” off your list/i,
   );
   await phone(reminder);
   const request = "Please remove my reminder #1";
@@ -889,7 +889,7 @@ async function acknowledgeWaterReminder() {
   config.photon.mock = false;
   const request = inbound(waterRequest);
   const text = await chat(waterRequest, request);
-  expect(text).toContain("water my plants");
+  expect(text).toBe("I’ll remind you to water your plants every 2 minutes, starting at 12:02 PM PST.");
   update((db) => {
     db.messages.push({
       id: "reply-" + randomUUID(),
@@ -923,7 +923,7 @@ it("retracts the just-acknowledged reminder and safely replays both messages", a
   expect(await poll(start + 2 * minute)).toBe(0);
   expect(await poll(start + 2 * minute + 10_000)).toBe(1);
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 it.each([
@@ -1028,7 +1028,7 @@ async function splitReminder(other?: string) {
   if (other) await phone(other);
   const request = inbound(splitRequest);
   const reply = await chat(splitRequest, request);
-  expect(reply).toMatch(/water my plants\b.*every 2 min/i);
+  expect(reply).toMatch(/water your plants\b.*every 2 min/i);
   acceptedPhoneReply(request.photonId, reply!);
   return reply;
 }
@@ -1039,8 +1039,8 @@ it("uses the second sentence as the cadence, leaving a clean reminder title", as
   expect(await poll(start + 2 * minute)).toBe(1);
   expect(await poll(start + 4 * minute)).toBe(1);
   expect(send.mock.calls.map(([body]) => body)).toEqual([
-    "Reminder · water my plants",
-    "Reminder · water my plants",
+    "Time to water your plants.",
+    "Time to water your plants.",
   ]);
 });
 
@@ -1058,7 +1058,7 @@ it.each(shortReplies)("retracts the latest series for “%s”", async (text) =>
   expect(await phone(text)).toMatch(/cancel/i);
   expect(await web("My reminders")).not.toContain("water my plants");
   expect(await poll(start + 2 * minute)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 it.each(shortReplies)("requires the exact receipt for “%s”", async (text) => {
@@ -1077,7 +1077,7 @@ it("resolves a watering paraphrase after the previous version’s clarification"
   expect(await phone(wateringAnswer)).toMatch(/cancel/i);
   expect(await web("My reminders")).not.toContain("water my plants");
   expect(await poll(start + 2 * minute)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 it.each([
@@ -1128,7 +1128,7 @@ it("never retargets a reply to the receipt of an already canceled reminder", asy
   await chat(text, { ...inbound(text), parentMessageId });
   expect(await web("My reminders")).toContain("stretch");
   expect(await poll(start + 2 * minute + 10_000)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 it("preserves a one-time reminder when asked to cancel a recurring one", async () => {
@@ -1136,7 +1136,7 @@ it("preserves a one-time reminder when asked to cancel a recurring one", async (
   await phone("Remind me in 2 minutes to stretch");
   await phone("Cancel my recurring reminder to stretch");
   expect(await poll(start + 2 * minute)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 it("matches a watering paraphrase without canceling the more recent series", async () => {
@@ -1145,7 +1145,7 @@ it("matches a watering paraphrase without canceling the more recent series", asy
   await phone(stretch);
   expect(await phone("Cancel that watering plants one")).toMatch(/cancel/i);
   expect(await poll(start + 2 * minute)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 async function replyToCurrentReminderList(count: 1 | 2) {
@@ -1190,7 +1190,7 @@ it("accepts an activity as the answer to a verified list clarification", async (
   acceptedPhoneReply(previous.id, question!);
   expect(await phone(wateringAnswer)).toMatch(/canceled/);
   expect(await poll(start + 2 * minute)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+  expect(send.mock.calls[0][0]).toBe("Time to stretch.");
 });
 
 it("does not retarget a reply after the list lost an item", async () => {
@@ -1201,10 +1201,10 @@ it("does not retarget a reply after the list lost an item", async () => {
   await web("Cancel reminder 1");
   const text = "Cancel it";
   expect(await chat(text, { ...inbound(text), parentMessageId })).toMatch(
-    /haven’t changed/,
+    /left them all in place/,
   );
   expect(await poll(start + 2 * minute)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · water my plants");
+  expect(send.mock.calls[0][0]).toBe("Time to water your plants.");
 });
 
 it.each([

@@ -401,3 +401,13 @@ it("fails closed on corrupted storage without disclosing the contents", () => {
   expect(web("my profile") ?? "").not.toContain("private-example");
   expect(fs.readFileSync(file(), "utf8")).toBe(damaged);
 });
+
+it("keeps unrelated preferences when a follow-up changes the kind of outing", () => {
+  web("I prefer quiet cafés.");
+  web("I prefer outdoors.");
+  web("Actually, I prefer indoors. Which one fits?");
+  const context = profileContext().join(" ");
+  expect(context).toContain("indoors");
+  expect(context).toContain("quiet cafés");
+  expect(context).not.toContain("outdoors");
+});

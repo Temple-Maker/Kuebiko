@@ -71,10 +71,10 @@ function inbound(text: string, age = 0) {
 
 it("handles a single grounded request even without a planner, including replay and completion", async () => {
   const context = inbound(natural);
-  expect(await converse(natural, context)).toBe("Added task 1. buy stamps");
+  expect(await converse(natural, context)).toBe("I added “buy stamps” to your list.");
   expect(await converse(natural, context)).toMatch(/already recorded/);
   const finish = "Mark task #1 as done";
-  expect(await converse(finish, inbound(finish))).toBe("Completed task 1.");
+  expect(await converse(finish, inbound(finish))).toBe("I checked “buy stamps” off your list.");
   expect(rows()).toMatchObject([{ text: "buy stamps", done: true }]);
   expect(think).not.toHaveBeenCalled();
 });
@@ -103,7 +103,7 @@ it.each([add, close])(
         throw Error("private postcommit error");
       });
     expect(await handleTaskText(text, context)).toBe(
-      text === add ? "Added task 1. buy stamps" : "Completed task 1.",
+      text === add ? "I added “buy stamps” to your list." : "I checked “buy stamps” off your list.",
     );
     expect(commit).toHaveBeenCalledTimes(1);
     expect(rows()).toHaveLength(1);
@@ -180,7 +180,7 @@ it.each([1, 2])(
     const reply = await handleTaskText(add, web);
     expect(attempts).toBe(2);
     expect(commit).toHaveBeenCalledTimes(1);
-    expect(reply).toMatch(failures === 1 ? /Added task 1/ : /couldn’t verify/);
+    expect(reply).toMatch(failures === 1 ? /I added “buy stamps”/ : /couldn’t verify/);
   },
 );
 

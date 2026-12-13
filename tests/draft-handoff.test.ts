@@ -28,12 +28,17 @@ const topic =
 const names = "My name is Alex. His name is Taylor.";
 const show = "Can you send me the updated email?";
 const handoff =
-  "The email you just drafted above - please send it to Taylor - his email is " + to;
+  "The email you just drafted above - please send it to Taylor - his email is " +
+  to;
 const subject = "Sorry about dinner last week";
 const apology =
   "I’m sorry I had to cancel our dinner reservation last week. I’d love to find another night that works for you.";
 const original =
-  "Subject: " + subject + "\n\nHi [Name],\n\n" + apology + "\n\nThanks,\n[Your Name]";
+  "Subject: " +
+  subject +
+  "\n\nHi [Name],\n\n" +
+  apology +
+  "\n\nThanks,\n[Your Name]";
 const body = "Hi Taylor,\n\n" + apology + "\n\nThanks,\nAlex";
 const revised = "Subject: " + subject + "\n\n" + body;
 const preview = "To: " + to + "\n" + revised + "\n\nShould I send this email?";
@@ -55,7 +60,8 @@ function modelReply(prompt: string, tools: unknown[]) {
     prompt.includes(apology)
   )
     return revised;
-  if (prompt.includes("dinner reservation") && prompt.includes(request)) return original;
+  if (prompt.includes("dinner reservation") && prompt.includes(request))
+    return original;
   return "What would you like the email to say?";
 }
 
@@ -88,7 +94,11 @@ beforeEach(() => {
   vi.stubEnv("OPENAI_API_KEY", "offline");
   vi.stubEnv("FAMILY_OFFLINE", "1");
   vi.stubEnv("TRACEROOT_ENABLED", "false");
-  submissions.length = prompts.length = unexpected.length = olderReplies.length = 0;
+  submissions.length =
+    prompts.length =
+    unexpected.length =
+    olderReplies.length =
+      0;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (url === "https://api.openai.com/v1/responses") {
       const { input, tools } = JSON.parse(String(init.body));
@@ -97,7 +107,11 @@ beforeEach(() => {
         status: "completed",
         usage: { input_tokens: 10, output_tokens: 20 },
         output: [
-          { type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text }],
+          },
         ],
       });
     }
@@ -177,7 +191,9 @@ async function phone(text: string | undefined, parentMessageId?: string) {
 
 async function ask(text: string, parent?: string) {
   const { id } = await phone(text, parent);
-  const reply = read().messages.find((m) => m.direction === "out" && m.replyTo === id);
+  const reply = read().messages.find(
+    (m) => m.direction === "out" && m.replyTo === id,
+  );
   expect(reply?.providerId).toBeTruthy();
   expect(submissions).toEqual([]);
   return { id, text: reply!.text, providerId: reply!.providerId! };
@@ -193,12 +209,14 @@ async function firstDraft() {
 
 async function draftReview() {
   const { root, first } = await firstDraft();
+  const calls = prompts.length;
   const edited = await ask(names, root.id);
   expect(edited.text).toContain(revised);
   expect(edited.text).not.toMatch(/\[(?:Your )?Name\]/);
   const inline = await ask(show);
   expect(inline.text).toContain(revised);
   expect(inline.text).not.toContain("Should I send");
+  expect(prompts).toHaveLength(calls);
   const review = await ask(handoff);
   expect(review.text).toBe(preview);
   expect(prompts.some((p) => p.input.includes(to))).toBe(false);
@@ -235,8 +253,13 @@ it("cannot use an approval on the older placeholder draft to send the corrected 
 
 it("recovers a recent older draft when the assistant only acknowledged the name correction", async () => {
   const { root } = await firstDraft();
-  olderReplies.push("Nice to meet you, Alex.", "Which updated email do you mean?");
-  expect((await ask(names, root.id)).text).toContain("Nice to meet you");
+  // Recreate already-delivered replies from the old writer. The current
+  // version fills both names without a model call.
+  await ask(names, root.id);
+  update((db) => {
+    db.messages.at(-1)!.text = "Nice to meet you, Alex.";
+  });
+  olderReplies.push("Which updated email do you mean?");
   expect((await ask(show)).text).toContain("Which updated email");
 
   // Earlier writing turns provide content only. The handoff, review and
@@ -259,3 +282,59 @@ it("never prepares or sends the older draft while the names are still blank", as
   await phone(undefined, clarification.providerId);
   expect(submissions).toEqual([]);
 });
+
+it.each([
+  "Draft an email to my friend.",
+  "Write an email.",
+  "Compose an email for a friend.",
+])("keeps %s in the writing conversation", async (text) => {
+  expect((await ask(text)).text).toBe("What would you like the email to say?");
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0].tools).toEqual([]);
+});
+
+it.each([false, true])(
+  "asks only for the missing address and carries the draft into review (threaded %s)",
+  async (threaded) => {
+    const { root } = await firstDraft();
+    expect((await ask(names, root.id)).text).toBe(revised);
+    const question = await ask("Could you send it to Taylor?");
+    expect(question.text).toBe("What’s the best email address for Taylor?");
+    const calls = prompts.length;
+    const review = await ask(to, threaded ? question.providerId : undefined);
+    expect(review.text).toBe(preview);
+    expect(prompts).toHaveLength(calls);
+    await phone("Yes, please", review.providerId);
+    expect(submissions).toEqual([
+      expect.objectContaining({ to, subject, body_text: body }),
+    ]);
+  },
+);
+
+it.each(["late", "wrong question", "different person", "altered", "unrelated"])(
+  "does not attach an address to a draft after a %s reply",
+  async (kind) => {
+    const { root } = await firstDraft();
+    await ask(names, root.id);
+    const q = await ask(
+      kind === "different person"
+        ? "Send it to Casey"
+        : kind === "unrelated"
+          ? "What's for dinner?"
+          : "Please send it.",
+    );
+    if (kind === "late") vi.setSystemTime(Date.now() + 301_000);
+    if (kind === "altered")
+      update((db) => {
+        db.messages.at(-1)!.text = "What's their address?";
+      });
+    const result = await ask(
+      to,
+      kind === "wrong question" ? root.id : q.providerId,
+    );
+    expect(result.text).not.toContain("Should I send");
+    expect(prompts.some((p) => p.input.includes(to))).toBe(false);
+    await phone(undefined, result.providerId);
+    expect(submissions).toEqual([]);
+  },
+);

@@ -154,6 +154,42 @@ it("extracts only the latest full version, preserving paragraphs and leaving unf
   expect(recentDraft(send, add("in", send))).toEqual({ subject, body });
 });
 
+it("uses signed corrections for unfilled greeting and signature only, never names from the address request", () => {
+  write();
+  add("in", names);
+  add("out", draft.replace("cancel dinner", "cancel dinner with [Name]"));
+  expect(recentDraft(send, add("in", send))).toEqual({
+    subject, body: revised.replace("cancel dinner", "cancel dinner with [Name]"),
+  });
+});
+
+it("shows a signed-off email exactly as drafted, including a simple name-only signoff", () => {
+  const text = "Subject: " + subject + "\n\n" + revised.replace("Best,\n", "");
+  write(text);
+  const context = draftContext(show, add("in", show));
+  expect(repeatDraft(context!.input)).toBe(text);
+});
+
+it.each(["Tell me about Seattle", "Yes", "Cancel my dinner reservation", "Check my inbox"])(
+  "doesn't turn an unrelated reply into a writing brief: %s", (text) => {
+    add("in", request);
+    add("out", question);
+    expect(draftContext(text, add("in", text))).toBeUndefined();
+  },
+);
+
+it.each([
+  revised.replace("Taylor", "Jordan"),
+  revised.replace("Alex", "Casey"),
+  revised + "\n\nLet’s do something else.",
+  "Hi Taylor,\n\nI'm sorry I missed dinner.",
+])("declines a review for a wrong name or incomplete revision without looking further back", (content) => {
+  write();
+  add("in", names);
+  add("out", "Subject: Update\n\n" + content);
+  expect(recentDraft(send, add("in", send))).toBeUndefined();
+});
+
 it("keeps web edits local and starts a new brief without old names or other chats", () => {
   write();
   expect(draftContext(show, add("in", show, "console"))).toBeUndefined();

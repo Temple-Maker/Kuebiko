@@ -102,8 +102,8 @@ describe.each(["direct", "planner"])("%s reminder language", (route) => {
     expect(await phone("My reminders")).not.toContain("stretch");
     expect(await poll(180)).toBe(0);
     expect(send.mock.calls.map(([body]) => body)).toEqual([
-      "Reminder · stretch",
-      "Reminder · stretch",
+      "Time to stretch.",
+      "Time to stretch.",
     ]);
   });
 
@@ -115,14 +115,14 @@ describe.each(["direct", "planner"])("%s reminder language", (route) => {
   ])("understands the opening phrase in “%s”", async (text) => {
     expect(await submit(text)).toMatch(label);
     expect(await poll(60)).toBe(1);
-    expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+    expect(send.mock.calls[0][0]).toBe("Time to stretch.");
   });
 
   it("preserves the full activity, including 'about' inside the title", async () => {
     const title = "call my friend about the meeting";
     await submit(request.replace("stretch", title), { ...plan, title });
     expect(await poll(60)).toBe(1);
-    expect(send.mock.calls[0][0]).toBe("Reminder · " + title);
+    expect(send.mock.calls[0][0]).toBe("Time to call your friend about the meeting.");
   });
 
   it.each(["for 2 times", "for 3 minutes"])(
@@ -172,9 +172,9 @@ it("rejects planner omissions in the title, start, verbatim repeat and limit", a
     await handleScheduleTool(text, inbound(text), proposal);
     expect(await phone("My reminders")).toBe(before);
   }
-  expect(await handleScheduleTool(text, inbound(text), full)).toContain(title);
+  expect(await handleScheduleTool(text, inbound(text), full)).toContain("call your friend about the meeting");
   expect(await poll(120)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Reminder · " + title);
+  expect(send.mock.calls[0][0]).toBe("Time to call your friend about the meeting.");
 });
 
 it.each([

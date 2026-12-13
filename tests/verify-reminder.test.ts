@@ -517,3 +517,13 @@ it("returns a static status for private provider or ledger errors", async () => 
     }, f.list),
   ).toBe("check_unavailable");
 });
+
+it("verifies the conversational receipt and exact reminder message", async () => {
+  const f = fixture();
+  const { reminderReceipt, reminderAlert } = await import(
+    "../lib/personal/reminder-copy"
+  );
+  f.ack.text = f.reply.content.text = reminderReceipt(f.item);
+  f.send.text = f.timed.content.text = reminderAlert(f.item.text);
+  expect(await f.check()).toBe("verified");
+});

@@ -182,7 +182,7 @@ it.each([
 ])("rejects a fragment after %s", async (kind) => {
   const q = await message("Could you remind me to bring the umbrella?");
   vi.setSystemTime(clock + (kind === "stale" ? 301000 : 3000));
-  if (kind === "interruption") await message("What reminders do I have?");
+  if (kind === "interruption") await message("What tasks do I have?");
   update((db) => {
     const prompt = db.messages.at(-1)!;
     if (kind === "tampered question") prompt.text += " Anything else?";
@@ -424,7 +424,7 @@ it.each(["0", "1"])(
       Date.now(),
       id,
     );
-    expect(reply.text).toMatch(/cancel.*water my plants/i);
+    expect(reply.text).toMatch(/cancel.*water your plants/i);
     await message("Actually, cancel it nvm", parent, Date.now(), id);
     const list = await message("Hey Florence, what’s my list of reminders?");
     expect(list.text).toContain("print tickets");
@@ -448,7 +448,7 @@ it("can finish an earlier cancellation question by naming the activity", async (
   vi.setSystemTime(clock + 39000);
   const result = await message("The watering plants one");
   expect(receipt.providerId).toBeTruthy();
-  expect(result.text).toMatch(/cancel.*water my plants/i);
+  expect(result.text).toMatch(/cancel.*water your plants/i);
   expect(timers()[0].status).toBe("canceled");
   expect(await dispatchDueReminders(vi.fn(), clock + 120000)).toBe(0);
 });

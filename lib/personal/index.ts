@@ -60,7 +60,7 @@ export async function personal(text: string, ctx: Context) {
       process.env.KUEBIKO_AUTONOMY === "1" && locationContext(text, ctx)
         ? undefined
         : handleResearchText(text),
-    () => handleAvailabilityText(text),
+    () => handleAvailabilityText(text, ctx),
   ]) {
     const value = await action();
     if (value !== undefined) return value;
@@ -80,7 +80,7 @@ export function useConversation(text: string) {
   )
     return false;
   if (
-    /^(?:feedback\b|email my (?:booking|appointment|visit|receipt|confirmation)|email status|mail status|send email$|cancel email|discard email|(?:draft|write|compose) (?:an? )?(?:e-?mail|mail)\b|(?:read|open|show|list|check|what.s in) (?:my |the )?(?:latest )?(?:inbox|emails?|mail)\b)/i.test(
+    /^(?:feedback\b|email my (?:booking|appointment|visit|receipt|confirmation)|email status|mail status|send email$|cancel email|discard email|(?:draft|write|compose) (?:an? )?(?:e-?mail|mail)(?::| (?:to (?:the |my )?test inbox|saying|that says|with the text)\b)|(?:read|open|show|list|check|what.s in) (?:my |the )?(?:latest )?(?:inbox|emails?|mail)\b)/i.test(
       text,
     )
   )

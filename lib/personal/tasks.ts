@@ -1,3 +1,4 @@
+import { cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
 import { requestedList } from "./reminder-list";
 import { reminderOpening, reminderTime } from "./reminder-language";
 import {
@@ -202,10 +203,10 @@ function taskReceipt(
       if (!saved.done) return `I checked your list. Task ${number} is still open.`;
       if (saved.done !== true || saved.completedBy !== item.completedBy)
         return unverifiedTask;
-      return `Completed task ${number}.`;
+      return `I checked “${saved.text}” off your list.`;
     }
     if (saved.done) return unverifiedTask;
-    return `Added task ${number}. ${saved.text}`;
+    return `I added “${saved.text}” to your list.`;
   } catch {
     return unverifiedTask;
   }
@@ -274,8 +275,8 @@ function runTaskCommand(
         const item = tasks[n - 1];
         if (!item || !visible(item)) return "Which task did you finish?";
         if (sentMs < item.createdAt)
-          return "That message predates the item. Nothing changed.";
-        if (item.done) return `Task ${n} is already complete.`;
+          return "I got that message before this task was added, so I left it alone.";
+        if (item.done) return `“${item.text}” is already checked off.`;
         item.done = true;
         item.completedBy = source ?? randomUUID();
         write = { number: n, item: { ...item }, owner };
@@ -295,7 +296,7 @@ function runTaskCommand(
             const turn = previousPhoneReply(db, context, sentMs, now);
             const listed =
               turn &&
-              intent(turn.request.text) === "My reminders" &&
+              (requestedList(turn.request.text) ?? intent(turn.request.text)) === "My reminders" &&
               turn.reply.text === reminderList(reminders, visible, owner);
             if (
               !listed ||
@@ -313,7 +314,7 @@ function runTaskCommand(
               )
                 return;
               if (source) (db.personal.cancellations ??= []).push(source);
-              return "Which reminder did you want to cancel? I haven’t changed anything.";
+              return "Which reminder did you mean? I left them all in place.";
             }
           }
         }
@@ -331,14 +332,14 @@ function runTaskCommand(
               !!reminders[n - 1].repeat === cancel.recurring),
         );
         if (!matches.length)
-          return "I couldn’t find that pending reminder. Nothing changed.";
+          return "I couldn’t find a pending reminder that matches. I left the others alone.";
         if (matches.length > 1) return cancelQuestion(reminders, matches);
         const [n] = matches;
         const r = reminders[n - 1];
         if (sentMs < r.createdAt)
-          return "That message predates the reminder. Nothing changed.";
+          return "I got that message before this reminder was set, so I left it alone.";
         if (r.status === "canceled")
-          return `Reminder ${n} is already canceled.`;
+          return "That reminder is already canceled.";
         if (r.status === "expired") return "That reminder has already ended.";
         if (r.status === "unconfirmed" && r.repeat) {
           r.status = "canceled";
@@ -347,11 +348,9 @@ function runTaskCommand(
         if (r.status === "unconfirmed")
           return `Delivery of reminder ${n} is unconfirmed. I can’t cancel it or send it again.`;
         if (r.status === "accepted")
-          return `Reminder ${n} was already sent. I can’t cancel it.`;
+          return "I already sent that reminder.";
         r.status = "canceled";
-        return r.repeat
-          ? `I canceled the repeating reminder to ${r.text}.`
-          : `Canceled reminder ${n}. ${r.text}`;
+        return cancellationReceipt(r.text, !!r.repeat);
       }
 
       if (add) {
@@ -394,7 +393,7 @@ function runTaskCommand(
     if (!write) return reply;
   } catch {
     if (!write)
-      return "I couldn’t access your personal list. Check it before trying again.";
+      return "I couldn’t open your list. Please check it before trying again.";
   }
   return taskReceipt(write, context, originalText);
 }
@@ -427,7 +426,7 @@ function storeReminder(
   };
   if (!item.text) return clarifyTime;
   reminders.push(item);
-  return reminderReceipt(item, reminders.length);
+  return reminderReceipt(item);
 }
 
 function reminderList(
@@ -444,7 +443,7 @@ function reminderList(
           (r.repeat ? " Repeats stopped." : "")
         : r.owner !== owner
           ? "Phone pairing changed."
-          : scheduleLabel(r);
+          : reminderTiming(r);
     return [`${i + 1}. ${r.text} · ${detail}`];
   });
   return rows.length
@@ -521,13 +520,13 @@ function cancelQuestion(reminders: Reminder[], matches: number[]) {
     matches
       .map((n) => {
         const r = reminders[n - 1];
-        return `${n}. ${r.text} · ${pacific.format(r.due)}`;
+        return `${n}. ${r.text} · ${reminderTiming(r)}`;
       })
       .join("\n")
   );
 }
 
-function reminderReceipt(item: Reminder, number: number) {
+function legacyReceipt(item: Reminder, number: number) {
   return item.repeat
     ? `I’ll remind you to ${item.text}. ${scheduleLabel(item)}.`
     : `Reminder ${number} set for ${pacific.format(item.due)}. ${item.text}`;
@@ -561,54 +560,95 @@ export function previousPhoneReply(
   ctx: Context,
   sent: number,
   now: number,
+  afterReminderList = false,
 ) {
   const log = db.messages.filter((m) => m.channel === "photon");
-  const message = log.at(-1),
-    reply = log.at(-2),
-    request = log.at(-3);
+  const message = log.at(-1);
+  const owner = pairing(db);
   if (
     ctx.by !== "photon" ||
-    !pairing(db) ||
+    !owner ||
     !message ||
     message.privateKind ||
     message.id !== ctx.photonId ||
-    !request ||
-    request.privateKind ||
-    !reply ||
-    reply.direction !== "out" ||
-    reply.replyTo !== request.id ||
     !matchesInbound(db, message.text, ctx) ||
     !timestamp.safeParse(ctx.sentAt).success ||
     sent !== Date.parse(ctx.sentAt!) ||
-    sent > now + 5000 ||
-    !timestamp.safeParse(request.photonOrigin?.sentAt).success
+    sent > now + 5000
   )
     return;
-  const at = Date.parse(reply.at);
-  if (
-    !matchesInbound(db, request.text, {
-      photonId: request.id,
-      sentAt: request.photonOrigin?.sentAt,
-      by: "photon",
-    }) ||
-    reply.failed ||
-    reply.mocked !== false ||
-    !reply.providerId?.trim() ||
-    reply.notification ||
-    reply.privateKind ||
-    reply.callbackOffer ||
-    reply.phoneOffer ||
-    db.messages.filter((m) => m.providerId === reply.providerId).length !== 1 ||
-    (ctx.parentMessageId !== undefined &&
-      ctx.parentMessageId !== reply.providerId) ||
-    !(
+
+  function verifiedPair(index: -3 | -5) {
+    const request = log.at(index),
+      reply = log.at(index + 1);
+    if (
+      !request ||
+      request.privateKind ||
+      !reply ||
+      reply.direction !== "out" ||
+      reply.replyTo !== request.id ||
+      reply.failed ||
+      reply.mocked !== false ||
+      !reply.providerId?.trim() ||
+      reply.notification ||
+      reply.privateKind ||
+      reply.callbackOffer ||
+      reply.phoneOffer ||
+      db.messages.filter((m) => m.providerId === reply.providerId).length !== 1 ||
+      !timestamp.safeParse(request.photonOrigin?.sentAt).success ||
+      !matchesInbound(db, request.text, {
+        photonId: request.id,
+        sentAt: request.photonOrigin?.sentAt,
+        by: "photon",
+      })
+    )
+      return;
+    const at = Date.parse(reply.at);
+    const started = Date.parse(request.photonOrigin!.sentAt);
+    if (
       Date.parse(request.at) <= at &&
-      Date.parse(request.photonOrigin!.sentAt) <= at + 5000 &&
-      now - Date.parse(request.photonOrigin!.sentAt) < 300_000 &&
+      started <= at + 5000 &&
+      now - started < 300_000 &&
       at <= sent &&
       at <= now &&
       now - at < 300_000
-    ) ||
+    )
+      return { request, reply, at, started };
+  }
+
+  const last = verifiedPair(-3);
+  if (!last) return;
+  let turn = last;
+  if (afterReminderList) {
+    // Only the linked question can be resumed, never a prior receipt,
+    // cancellation, or a question selected by searching older messages.
+    const asked = verifiedPair(-5);
+    if (
+      !asked ||
+      !ctx.parentMessageId ||
+      !reminderAnswer(asked.request.text, asked.reply.text, message.text) ||
+      requestedList(last.request.text) !== "My reminders" ||
+      last.reply.text !==
+        reminderList(
+          db.personal?.reminders ?? [],
+          (item) => !item.owner || item.owner === owner,
+          owner,
+        ) ||
+      !(
+        asked.started <= asked.at &&
+        asked.at <= last.started &&
+        asked.at <= Date.parse(last.request.at) &&
+        last.started <= last.at &&
+        last.at <= Date.parse(message.at)
+      )
+    )
+      return;
+    turn = asked;
+  }
+  const { request, reply } = turn;
+  if (
+    (ctx.parentMessageId !== undefined &&
+      ctx.parentMessageId !== reply.providerId) ||
     db.careDialog ||
     db.runs.some((run) => !run.endedAt) ||
     db.approvals.some((a) => a.status === "pending") ||
@@ -668,7 +708,8 @@ function previousReminder(
     r.owner !== pairing(db) ||
     !turn ||
     !(r.createdAt <= Date.parse(turn.reply.at)) ||
-    turn.reply.text !== reminderReceipt(r, index + 1)
+    (turn.reply.text !== reminderReceipt(r) &&
+      turn.reply.text !== legacyReceipt(r, index + 1))
   )
     return 0;
   return index + 1;
@@ -696,8 +737,20 @@ function reminderTurn(text: string, ctx: Context) {
       .toLowerCase();
   const snapshot = read().messages.filter((m) => m.channel === "photon");
   const statement = snapshot.at(-5),
+    asked = snapshot.at(-4),
     prior = snapshot.at(-3),
     prompt = snapshot.at(-2);
+  const afterReminderList = !!(
+    !reference &&
+    !question &&
+    !move &&
+    ctx.parentMessageId &&
+    statement &&
+    asked?.providerId === ctx.parentMessageId &&
+    prior &&
+    requestedList(prior.text) === "My reminders" &&
+    reminderAnswer(statement.text, asked.text, text)
+  );
   const name =
     prompt &&
     (prompt.text === oldCancelPrompt ||
@@ -709,6 +762,7 @@ function reminderTurn(text: string, ctx: Context) {
     !name &&
     !question &&
     !move &&
+    !afterReminderList &&
     !(position && prompt?.text.startsWith("Which reminder should I cancel?")) &&
     !(
       prior &&
@@ -735,7 +789,7 @@ function reminderTurn(text: string, ctx: Context) {
       )
         return stale;
       if (question && !reference) return question;
-      const turn = previousPhoneReply(db, ctx, sent, now);
+      const turn = previousPhoneReply(db, ctx, sent, now, afterReminderList);
       if (reference && !turn) return reference.fallback;
       if (!turn)
         return move && !prompt?.text.startsWith("Reminder ")
@@ -865,7 +919,7 @@ function reminderTurn(text: string, ctx: Context) {
           return "I couldn’t move that reminder. I left the schedule alone.";
         r.due = changed;
         r.changedBy = source;
-        return reminderReceipt(r, n);
+        return reminderReceipt(r);
       }
       let plan = reminderAnswer(request.text, reply.text, text);
       if (!plan && reminderReference(request.text)) {
@@ -923,7 +977,7 @@ function cancelSelected(r: Reminder) {
   r.status = "canceled";
   return pending
     ? "I canceled future reminders. The current one may already be on its way."
-    : `I canceled the reminder to ${r.text.replace(/[?.!]+$/, "")}.`;
+    : cancellationReceipt(r.text, !!r.repeat);
 }
 
 function phrasing(raw: string) {
@@ -1335,7 +1389,7 @@ export async function dispatchDueReminders(
       if (!claim) continue;
       try {
         if (
-          (await send("Reminder · " + claim.text, "reminder_" + claim.key)) !==
+          (await send(reminderAlert(claim.text), "reminder_" + claim.key)) !==
           true
         )
           continue;

@@ -127,3 +127,9 @@ An opt-in simulation can now ask the parent a practice question when a fresh sig
 A parent can give the topic, add names in replies to the original message, then return to ordinary texts to review the same draft. A live model with fictional names reached the addressed preview. Synthetic transports verified approval by short reply or reaction and blocked duplicates and stale replies. No external email was sent. The provider may restrict recipients.
 
 A live, signed reply cleared the missing-number rule on an offline copy and automatically triggered one delivered practice question. No real form was submitted. An additional opt-in check can simulate a single submission in local memory. No external action is available from that question.
+
+## 15:17 · Carrying a conversation through edits
+
+Florence keeps the latest draft through name changes, shows the same wording on request and can ask for just the missing address. With fictional names and a live writing model, the original topic and the reply produced a review with the right greeting, signature and recipient. No email was sent. A separate, fresh approval still controls sending.
+
+Short reminder replies can resume a specific pending question across a list lookup. Receipts use the activity and local time. A change of preference keeps public alternatives available for comparison. Calendar questions can name two providers, and forecast answers require matching evidence. The calendar and forecast tests used synthetic results. A real handset check of the latest reminder wording is still pending.
