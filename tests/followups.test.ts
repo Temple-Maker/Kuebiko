@@ -1,0 +1,363 @@
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, expect, it, vi } from "vitest";
+import { root, save } from "@/lib/autonomy/state";
+import { config } from "@/lib/config";
+import { handleMailText } from "@/lib/mailbox";
+import { changeMailbox, mailbox } from "@/lib/mailbox/state";
+import { reservationSlot } from "@/lib/personal/confirmed";
+import { handleContactText } from "@/lib/personal/contacts";
+import { proactiveCandidates as candidates } from "@/lib/personal/followups";
+import { dispatchDueNudges } from "@/lib/personal/proactive";
+import { handleTaskText } from "@/lib/personal/tasks";
+import { read, update, type Message } from "@/lib/store";
+
+const now = Date.parse("2026-12-13T18:00:00Z");
+const minute = 60_000,
+  hour = 60 * minute;
+const iso = (t: number) => new Date(t).toISOString();
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+const pin = {
+  personId: "private-person",
+  senderId: "private-line",
+  spaceId: "private-space",
+};
+const projectId = "private-project";
+const address = "private@synthetic.primitive.email";
+const receipt = {
+  uid: "private-uid",
+  status: "accepted",
+  start: iso(now + hour),
+  length: 30,
+  price: 0,
+};
+
+beforeEach(() => {
+  const saved = {
+    dataDir: config.dataDir,
+    photon: config.photon,
+    primitive: config.primitive,
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuebiko-followups-"));
+  config.dataDir = dir;
+  config.photon = {
+    mock: false,
+    projectId,
+    apiKey: "synthetic",
+    webhookSecret: "synthetic",
+    spaceId: pin.spaceId,
+  };
+  config.primitive = {
+    mock: false,
+    apiKey: "synthetic",
+    webhookSecret: "synthetic",
+    from: address,
+    notifyTo: "",
+  };
+  vi.stubEnv("PHOTON_SENDER_ID", pin.senderId);
+  vi.stubEnv(
+    "KUEBIKO_CAL_EVENT",
+    JSON.stringify({ eventTypeId: 12, free: true }),
+  );
+  vi.stubEnv("KUEBIKO_CONTACTS", JSON.stringify({ Sam: "sam@example.org" }));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const network = vi.fn().mockRejectedValue(new Error("offline"));
+  vi.stubGlobal("fetch", network);
+  update((db) => {
+    db.photonSpace = pin;
+  });
+  return () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    Object.assign(config, saved);
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(network).not.toHaveBeenCalled();
+  };
+});
+
+function inbound(text: string) {
+  const sentAt = iso(Date.now()),
+    photonId = randomUUID();
+  update((db) =>
+    db.messages.push({
+      id: photonId,
+      direction: "in",
+      channel: "photon",
+      at: sentAt,
+      text,
+      photonOrigin: { ...pin, projectId, sentAt },
+    }),
+  );
+  return { by: "photon", photonId, sentAt };
+}
+function outbound(text: string, extra: Partial<Message>) {
+  update((db) =>
+    db.messages.push({
+      id: randomUUID(),
+      providerId: randomUUID(),
+      direction: "out",
+      channel: "photon",
+      mocked: false,
+      at: iso(Date.now()),
+      text,
+      ...extra,
+    }),
+  );
+}
+function one(pattern: RegExp) {
+  const rows = candidates();
+  expect(rows).toHaveLength(1);
+  expect(rows[0].key).toMatch(/^[a-f0-9]{64}$/);
+  expect(rows[0].body).toMatch(pattern);
+  expect(rows[0].body).not.toMatch(/private|@|123abc|sam\b|https?:|[0-9]/i);
+  expect(rows[0].due).toBeLessThanOrEqual(Date.now());
+  expect(rows[0].expires).toBeGreaterThan(Date.now());
+  expect(candidates()).toEqual(rows);
+  return rows[0];
+}
+
+it("correlates a real phone confirmation and the host receipt once, never a simulated clinic run", () => {
+  const { photonId } = inbound("confirm reservation 123abc");
+  const start = now + hour;
+  const claim = {
+    start,
+    uid: receipt.uid,
+    approval: digest(JSON.stringify([photonId])),
+    slot: reservationSlot(12, start),
+  };
+  const claims = (record: object) =>
+    update((db) =>
+      Object.assign(db, { calReservations: { claims: [record] } }),
+    );
+  update((db) =>
+    db.runs.push({
+      id: "private-run",
+      userId: "me",
+      status: "succeeded",
+      choreId: "book-appointment",
+      steps: [],
+      startedAt: iso(now),
+      careReceipt: {
+        kind: "book",
+        ref: "private",
+        at: iso(now),
+        slot: { id: "private", label: "Private", start: iso(start) },
+      },
+    }),
+  );
+  expect(candidates()).toEqual([]);
+  for (const change of [
+    { uid: undefined },
+    { approval: "wrong" },
+    { slot: "wrong" },
+    { canceled: true },
+  ]) {
+    claims({ ...claim, ...change });
+    expect(candidates()).toEqual([]);
+  }
+  claims(claim);
+  const row = one(/meeting/i);
+  save(config.dataDir, "cal-confirmation.json", receipt);
+  expect(candidates()).toEqual([row]);
+  claims({ ...claim, uid: undefined });
+  expect(candidates()).toEqual([row]);
+  vi.setSystemTime(start);
+  expect(candidates()).toEqual([]);
+});
+
+it("discards invalid manual receipts and independently times a single callback check", () => {
+  for (const change of [
+    { status: "cancelled" },
+    { price: 1 },
+    { length: 45 },
+    { uid: "" },
+    { start: "invalid" },
+  ]) {
+    save(config.dataDir, "cal-confirmation.json", { ...receipt, ...change });
+    expect(candidates()).toEqual([]);
+  }
+  fs.writeFileSync(path.join(config.dataDir, "cal-confirmation.json"), "{");
+  const callback = { err: true, confirmed: false, at: iso(now) };
+  save(config.dataDir, "clinic-callback.json", callback);
+  expect(candidates()[0].due).toBe(now + 4 * hour);
+  vi.setSystemTime(now + 5 * hour);
+  one(/haven’t submitted it again/);
+  save(config.dataDir, "clinic-callback.json", {
+    ...callback,
+    confirmed: true,
+  });
+  expect(candidates()).toEqual([]);
+  save(config.dataDir, "clinic-callback.json", callback);
+  vi.setSystemTime(now + 48 * hour);
+  expect(candidates()).toEqual([]);
+});
+
+async function draft() {
+  const text = "draft an email saying Private note.";
+  const context = inbound(text);
+  const preview = await handleMailText(text, context);
+  outbound(preview!, { replyTo: context.photonId });
+  return mailbox().draft!;
+}
+
+it("keeps a callback check deduplicated across scheduler polls after an ambiguous mock delivery", async () => {
+  const simulated = vi.fn(async () => false);
+  save(config.dataDir, "clinic-callback.json", {
+    err: true,
+    confirmed: false,
+    at: iso(now - 4 * hour),
+  });
+  await dispatchDueNudges(simulated);
+  vi.setSystemTime(now + 3 * hour);
+  await dispatchDueNudges(simulated);
+  expect(simulated).toHaveBeenCalledOnce();
+});
+it("offers a pending mail review only to the originating phone while it can be acted on", async () => {
+  await draft();
+  expect(candidates()[0].due).toBe(now + 3 * minute);
+  vi.setSystemTime(now + 3 * minute);
+  const before = [read(), mailbox()];
+  one(/email status/);
+  expect([read(), mailbox()]).toEqual(before);
+  update((db) => {
+    db.photonSpace!.personId = "changed";
+  });
+  expect(candidates()).toEqual([]);
+  update((db) => {
+    db.photonSpace = pin;
+  });
+  changeMailbox((box) => {
+    box.draft!.channel = "web";
+  });
+  expect(candidates()).toEqual([]);
+  changeMailbox((box) => {
+    box.draft!.channel = "photon";
+  });
+  vi.setSystemTime(now + 5 * minute);
+  expect(candidates()).toEqual([]);
+});
+
+it("requires a correlated confirmation time for a failed or uncertain delivery and stops after receipt", async () => {
+  const d = await draft();
+  changeMailbox((box) => {
+    delete box.draft;
+    box.last = {
+      address,
+      mode: "primitive",
+      id: d.id,
+      digest: digest(d.body),
+      status: "unknown",
+    };
+  });
+  expect(candidates()).toEqual([]);
+  inbound("send email");
+  vi.setSystemTime(now + hour);
+  const first = one(/unconfirmed/i);
+  changeMailbox((box) => {
+    box.last!.status = "failed";
+  });
+  expect(one(/didn’t go through/).key).toBe(first.key);
+  changeMailbox((box) => {
+    box.last!.received = true;
+  });
+  expect(candidates()).toEqual([]);
+});
+
+it("checks the paired contact draft without sending it or including a code", async () => {
+  const text = "email Sam saying Private contact note";
+  await handleContactText(text, inbound(text));
+  vi.setSystemTime(now + 3 * minute);
+  one(/contact email/);
+  await handleContactText(
+    "cancel contact email",
+    inbound("cancel contact email"),
+  );
+  expect(candidates()).toEqual([]);
+});
+
+it("checks only unanswered, active phone web questions and ignores private prompts", () => {
+  const id = "web_123abcdef456";
+  const dir = path.join(root(), id);
+  const job = { id, by: "photon", started: now };
+  const status = {
+    status: "needs_input",
+    at: now,
+    question: "site",
+    detail: "private@example.org",
+  };
+  save(root(), "current.json", job);
+  save(dir, "status.json", status);
+  vi.setSystemTime(now + 3 * minute);
+  one(/web task status/);
+  save(root(), "current.json", { ...job, by: "web" });
+  expect(candidates()).toEqual([]);
+  save(root(), "current.json", job);
+  for (const state of ["failed", "running", "succeeded", "uncertain"]) {
+    save(dir, "status.json", { ...status, status: state });
+    expect(candidates()).toEqual([]);
+  }
+  save(dir, "status.json", status);
+  for (const name of ["stop", "claimed", "answer-site"]) {
+    save(dir, name, true);
+    expect(candidates()).toEqual([]);
+    fs.unlinkSync(path.join(dir, name));
+  }
+  vi.setSystemTime(now + 5 * minute);
+  expect(candidates()).toEqual([]);
+});
+
+it("reminds only about pending, unused phone approvals that have a live prompt", () => {
+  const { photonId } = inbound("Private task");
+  const runId = "private-run";
+  update((db) => {
+    db.runs.push({
+      id: runId,
+      userId: "me",
+      choreId: "submit-form",
+      startedAt: iso(now),
+      photonRequestIds: [photonId],
+      steps: [],
+      status: "waiting_approval",
+    });
+    db.approvals.push({
+      id: "private-id",
+      runId,
+      createdAt: iso(now),
+      expiresAt: iso(now + 5 * minute),
+      action: "intake",
+      payee: "private",
+      amountUsd: 0,
+      reason: "private",
+      status: "pending",
+    });
+  });
+  vi.setSystemTime(now + 3 * minute);
+  expect(candidates()).toEqual([]);
+  outbound("Private prompt", { notification: { runId, purpose: "approval" } });
+  one(/decision/);
+  update((db) => {
+    db.runs[0].cancelRequested = true;
+  });
+  expect(candidates()).toEqual([]);
+  update((db) => {
+    db.runs[0].cancelRequested = false;
+    db.approvals[0].status = "approved";
+  });
+  expect(candidates()).toEqual([]);
+});
+
+it("nudges an open phone task once and skips web tasks, completed items and timed reminders", async () => {
+  await handleTaskText("Add task Private web task", { by: "web" });
+  const task = "Add task Private errand";
+  const reminder = "Remind me in 2 days to do my private errand";
+  await handleTaskText(reminder, inbound(reminder));
+  await handleTaskText(task, inbound(task));
+  vi.setSystemTime(now + 24 * hour);
+  one(/my tasks/);
+  await handleTaskText("complete task 2", inbound("complete task 2"));
+  expect(candidates()).toEqual([]);
+});

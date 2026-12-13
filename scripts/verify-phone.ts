@@ -80,6 +80,7 @@ async function check() {
     status:
       phone === "verified" && evaluation && trace ? "verified" : "incomplete",
     phone,
+    primitiveSource: run.primitiveSource ?? "not_used",
     trace,
     evaluation,
   };

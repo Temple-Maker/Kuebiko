@@ -227,7 +227,12 @@ progress {
 .intro {
   text-align: center;
   margin: auto 0;
-  padding: 18px 0 38px;
+  padding: 18px 0;
+  text-wrap: balance;
+}
+.intro h1 {
+  max-width: 15ch;
+  margin-inline: auto;
 }
 .intro svg {
   width: 76px;
@@ -238,6 +243,10 @@ progress {
   color: var(--muted);
   margin: 8px 0 22px;
 }
+.intro p {
+  max-width: 25em;
+  margin: 14px auto;
+}
 .prompts {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -245,9 +254,14 @@ progress {
   max-width: 470px;
   margin: auto;
 }
-.prompts details {
+.prompts details,
+.clinic-prompts,
+.prompts > button:last-of-type:nth-child(odd) {
   grid-column: 1 / -1;
   text-align: center;
+}
+.clinic-prompts .eyebrow {
+  margin: 12px 0 8px;
 }
 .prompts summary {
   padding: 10px 0;
@@ -267,6 +281,12 @@ progress {
 }
 .prompts button:hover:not(:disabled) {
   border-color: var(--green);
+}
+.prompts.booking-email {
+  grid-template-columns: 1fr;
+  gap: 4px;
+  margin-bottom: 8px;
+  text-align: center;
 }
 #suggestions,
 #feedback {
@@ -332,6 +352,55 @@ progress {
   text-decoration: underline;
   text-underline-offset: 3px;
   color: var(--green);
+}
+.web-task {
+  flex-shrink: 0;
+}
+.web-task > div[role="status"] {
+  flex-basis: 250px;
+}
+.web-task.needs_input,
+.web-task.uncertain {
+  background: #fff1d3;
+}
+.web-task.failed {
+  background: #fceddf;
+}
+.web-meta {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.web-meta bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.web-task > .web-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.web-actions button {
+  color: #8a381e;
+  min-height: 40px;
+}
+.web-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  border-radius: 24px;
+  padding: 8px 14px;
+  color: white;
+  background: var(--green);
+  font-weight: 600;
+  text-decoration: none;
+}
+.web-actions a:hover {
+  background: #18372d;
 }
 .shortcuts {
   display: flex;
@@ -616,7 +685,7 @@ li {
   }
   .intro h1 {
     font-size: 29px;
-    margin: 4px 0;
+    margin: 4px auto;
   }
   .intro p {
     margin: 6px 0 12px;
@@ -624,6 +693,18 @@ li {
   }
   .thread {
     padding-top: 10px;
+  }
+}
+@media (max-height: 590px) and (max-width: 430px) {
+  .prompts button {
+    font-size: 13px;
+    padding: 6px;
+  }
+  .prompts {
+    gap: 5px;
+  }
+  .prompts summary {
+    padding: 6px 0;
   }
 }
 @media (max-height: 530px) {
@@ -671,6 +752,10 @@ li {
   padding: 4px 0;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.message a.reply-link {
+  display: inline;
+  padding: 0;
 }
 
 .review-result {

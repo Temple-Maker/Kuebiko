@@ -64,7 +64,7 @@ export async function recordInboundEmail(event: unknown) {
     (dest.mode === "primitive" &&
       !(analysis?.sender?.authenticated ?? auth?.dmarc === "pass"))
   ) {
-    await mailEvent("receive", dest.mode, "ignored");
+    if (from === dest.address) await mailEvent("receive", dest.mode, "ignored");
     return "ignored";
   }
 

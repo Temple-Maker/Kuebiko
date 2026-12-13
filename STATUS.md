@@ -65,3 +65,9 @@ Verified the public main commit, clinic evidence, documentation links and all 36
 ## 13:04 · Live phone and mail checks
 
 The paired phone completed a $0 booking in the test clinic. Provider records, the human decision, one receipt, a smol worker, Notte browser actions and the uploaded traceroot evaluation matched. The tester confirmed receipt and appointment history on the device. Primitive went live separately after this booking. Its 12 managed test emails matched 12 signed deliveries and the 12 existing ledger IDs. Nine facts remained and the trap stayed out of the record. The new confirmation draft requires a separate email approval. No third-party destination was used. Next are the live source check and opt-in personal tasks.
+
+## 13:34 · Personal assistant and phone reminders
+
+The private server now handles free-form conversation, background preferences and proactive follow-ups. A signed physical phone reminder was acknowledged and delivered exactly once about eight seconds after its due time. Both provider records and handset receipt matched. An isolated public survey exercised a real Notte browser and smol planner. The first attempts stopped when a completed field was selected again. The operator now omits actionable references for completed controls. A later run asked for a missing answer, filled both fields and matched a new confirmation to one correct form submission. Test data only.
+
+A separate operator-authorized free reservation returned an accepted provider receipt. That experiment did not originate on the phone. Another form rejected a callback request. A read-only check confirmed required SMS consent was unchecked. The operator stopped before acting and a single notification reached the paired conversation. The controlled inbox worked, while Primitive rejected attempts to send to unapproved external recipients. No external delivery is claimed.

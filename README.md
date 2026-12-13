@@ -1,6 +1,10 @@
 # Kuebiko · Florence
 
-Florence helps parents of children with disabilities book visits, submit forms and catch duplicate therapy charges by text.
+Florence is a personal assistant for parents. Text a question, plan an outing, share a form, or ask for a reminder. She can combine tools, pause for a missing detail and check what actually happened. Real purchases are disabled.
+
+**[Using Florence on a paired phone](PERSONAL.md)** · [Photon channels](PHOTON.md) · [Reproducible test clinic](#try-the-controlled-clinic)
+
+In personal mode, a parent can ask “Find something indoors for two near Oakland on Saturday, under $40.” Florence can check current public sources and look for another option if a place is closed. She can keep a preference like “I prefer mornings” in the background. A separate controlled clinic lets anyone reproduce a full browser run with synthetic records.
 
 [![Built with traceroot](https://img.shields.io/badge/built%20with-traceroot-245944)](https://traceroot.ai)
 [Explore the recorded trials](https://ryanzwhalen.github.io/kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
@@ -13,14 +17,14 @@ One paired iMessage conversation and the protected web app share one synthetic B
 
 | Ask Florence | What to try next |
 | --- | --- |
-| “Fill out a form” | Reply `1` for intake or `2` for a records request. Add a brief fictional note or say `skip`. Check the preview. A `yes` submits it once. Ask for “My forms” to check the reference. |
-| “Book an appointment Friday” | Ask for “afternoon”, choose an offered number or say “more”. Review the exact Pacific time and $0 fee. After approval ask for “My appointments”. The booked time disappears from availability. |
+| “Fill out a form at Bright Steps” | Reply `1` for intake or `2` for a records request. Add a brief fictional note or say `skip`. Check the preview. A `yes` submits it once. Ask for “My forms” to check the reference. |
+| “Book an appointment Friday at Bright Steps” | Ask for “afternoon”, choose an offered number or say “more”. Review the exact Pacific time and $0 fee. After approval ask for “My appointments”. The booked time disappears from availability. |
 | “What’s in my inbox?” | Try “Read email 1” or “Draft an email asking when the next visit is available.” Check the delivery label. Only `send email` from the same channel confirms a draft. [Email setup and checks](EMAIL.md). |
 | “Email my booking confirmation” | Review the latest verified appointment time and reference. Reply `send email` within five minutes on the same channel to deliver a copy to the dedicated inbox. |
 | “What did you do?” | Compare the answer with **Activity**, including the decision, reference, trace match and evaluation status. |
 | “Feedback: group safe fills” | On another booking, ask “How did you improve?” Compare page reads. “Read fields one by one” restores individual checks. [Feedback details](FEEDBACK.md). |
 
-The clinic offers two slots on each of the next seven Pacific weekdays. A pending choice expires in ten minutes. Reply `no` or `stop` before submission to decline. A confirmed appointment cannot be moved or cancelled in this pilot. No outside websites, personal mailboxes or other families are supported.
+The clinic offers two slots on each of the next seven Pacific weekdays. A pending choice expires in ten minutes. Reply `no` or `stop` before submission to decline. A confirmed appointment cannot be moved or cancelled in this pilot. These limits apply to the controlled clinic. Personal tools use separate records and permissions.
 
 ## Try the billing conversation
 
@@ -172,6 +176,6 @@ The browser eval commands replace their corresponding JSON reports. They isolate
 
 ## Scope and credits
 
-This is a single-household controlled pilot. It stores synthetic state in an ignored JSON file. Its answers cover the seeded record categories, and its browser tools are constrained to this portal. A physical phone booking was verified. Full payment rehearsals described above used web chat. The original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
+This is a single-household controlled pilot. It stores synthetic state in an ignored JSON file. The test family tools are constrained to this portal. The separate opt-in assistant can visit public sites. See [the limits and setup](PERSONAL.md). A physical phone booking was verified. Full payment rehearsals described above used web chat. The original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
 
 Built from [Notte’s hackathon boilerplate at 2ad430b](https://github.com/nottelabs/hackathon-boilerplate/tree/2ad430b26a49a95faddb28996c7b764a246e1c4a). Kuebiko retains the workspace’s [Apache 2.0 license](LICENSE). The copied starter revision had no separate license file.

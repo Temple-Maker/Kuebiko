@@ -157,6 +157,12 @@ export async function billing(
           worker: process.env.KUEBIKO_SHARED_CLOCK === "1" ? "smol" : "host",
         });
         ensureActive();
+        if (run.primitiveSource === "mismatch")
+          throw Error("I couldn’t match the original Primitive email to this record. I stopped before opening the clinic.");
+        if (run.primitiveSource)
+          await event("primitive", run.primitiveSource === "verified"
+            ? "I checked the original email in Primitive against the saved family record."
+            : "I used the saved family record because the live email was unavailable.");
         const account = lookupAccount(
           opts.request || "speech therapy",
           run.userId,

@@ -41,6 +41,7 @@ export type Run = {
   // Private delivery evidence. Never include in model prompts, Activity or reports.
   photonRequestIds?: string[];
   worker?: "smol" | "host";
+  primitiveSource?: "verified" | "unavailable" | "mismatch";
   careReceipt?: CareReceipt;
   cancelRequested?: boolean;
   trap?: string;
@@ -96,6 +97,8 @@ export type Message = {
   at: string;
   mocked?: boolean;
   providerId?: string;
+  privateKind?: "media" | "location" | "reaction";
+  photonOrigin?: { personId:string; spaceId:string; senderId:string; projectId:string; sentAt:string };
   replyTo?: string;
   notification?: { runId: string; purpose: "approval" | "result" };
   failed?: boolean;

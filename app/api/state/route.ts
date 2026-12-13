@@ -1,3 +1,4 @@
+import { webState } from "@/lib/autonomy/state";
 import { createHash } from "node:crypto";
 import { scheduled } from "@/lib/care/dialog";
 import { activityReview } from "@/lib/agent/feedback";
@@ -9,6 +10,7 @@ export async function GET() {
   const db = read();
   return Response.json(
     {
+      webJob:webState(),
       approvalId: db.approvals.find(
         (a) => a.status === "pending" && a.runId === db.runs.at(-1)?.id,
       )?.id,
@@ -61,7 +63,7 @@ export async function GET() {
       family: db.families.me,
       appointments: scheduled(db),
       messages: db.messages
-        .filter((m) => m.channel !== "email")
+        .filter((m) => m.channel !== "email" && !(m.direction==="out" && m.text.startsWith("Contact inbox")))
         .slice(-60)
         .map(({ id, channel, direction, at, text, mocked, failed }) => ({
           id: createHash("sha256").update(id).digest("hex").slice(0, 24),

@@ -1,0 +1,37 @@
+# Florence beyond iMessage
+
+**The [web chat](app/page.tsx) works today.** [Telegram](https://photon.codes/docs/beta/get-started/telegram) is the simplest next messaging option. Photon charges no bot connection or message fees. Florence needs a separate Telegram adapter and pairing flow.
+
+## What this project can use
+
+The December 13, 2026 read-only check found only iMessage in [Users](https://photon.codes/docs/beta/api-client/sdk/projects/list-users) and no entries in [Resources](https://photon.codes/docs/beta/api-client/sdk/projects/platforms/list-resources). The line type and voice eligibility remain unverified.
+
+[listProjectPlatforms](https://photon.codes/docs/beta/api-client/sdk/projects/platforms/list-project-platforms) returns the same catalog for all projects. It listed `imessage`, `sms`, `telegram`, `voice`, `whatsapp_business`, `whatsapp_personal` and `email`. Connection and delivery need separate checks.
+
+Florence’s [signed webhook](app/api/photon/webhook/route.ts) and [adapter](lib/adapters/photon.ts) accept only human text in one paired, private iMessage conversation. Replies are plain text. [Direct reservation approvals](lib/personal/reservation.ts) require that paired channel.
+
+## Photon Beta channels
+
+| Beta channel | How it works | Setup and limits |
+| --- | --- | --- |
+| [Telegram](https://photon.codes/docs/beta/get-started/telegram) | People message the bot first. Replies are private only. | A project member with a Telegram account can use Photon’s bot manager without a BotFather token or purchased number. |
+| [Email](https://photon.codes/docs/beta/get-started/email) | A verified domain, separate from [Primitive](lib/adapters/primitive.ts). | Use an unused subdomain. Verify DKIM, SPF and MX records. Changing existing MX records can divert mail. |
+| [SMS and MMS](https://photon.codes/docs/beta/get-started/sms) | Requires an eligible SMS sender. Florence has no SMS fallback for iMessage. | Check carrier activation and US outbound 10DLC approval. [Short codes are unsupported](https://photon.codes/docs/beta/messaging/sms). |
+| [Voice calls](https://photon.codes/docs/beta/get-started/voice) | A SIP profile routes calls to a voice agent. Voice notes use messaging. | Check **Voice → Lines** for an eligible SMS or dedicated iMessage number. Shared lines cannot take calls. Outbound calling needs separate setup. |
+| [WhatsApp Business](https://photon.codes/docs/beta/messaging/whatsapp-business) | Connect a Photon SMS number only through Photon and Meta. | Photon forbids registering its iMessage numbers for Business anywhere. A card is normally required and Meta fees may apply. |
+| [Personal WhatsApp](https://photon.codes/docs/beta/messaging/whatsapp) | The guide still lists internal testing. | Photon reserves iMessage numbers for personal WhatsApp registration. That reservation grants no early access. |
+| [iMessage](https://photon.codes/docs/beta/get-started/imessage) | Shared lines reply to assigned people who text first. Dedicated lines can initiate chats and join groups. | [Verification codes are filtered](https://photon.codes/docs/beta/messaging/imessage), including SMS received on iMessage lines. |
+
+## Stable and Beta differ
+
+Florence uses [Beta 2.0](https://photon.codes/docs/beta/get-started/introduction) with `@photon-ai/api` 0.12.0 and API version `2026-07-01`. Beta documents iMessage text, attachments, voice notes, replies, read receipts and typing indicators. The SDK also models stickers, app cards, location requests, reactions, polls and deletions. [Support varies by platform](https://photon.codes/docs/beta/api-reference/messages/send-a-message).
+
+Photon recommends [Stable 1.0 (Spectrum)](https://photon.codes/docs/spectrum-ts/introduction) for production. It covers iMessage, Telegram, WhatsApp Business, terminal and SIP calls. Photon lists [tapbacks, polls and effects](https://photon.codes/docs/spectrum-ts/providers/imessage/messaging-features) as Stable-only iMessage features.
+
+## A first test without a purchase
+
+1. Build and test Telegram routing locally with a signed fixture. Pin the bot, person and private chat independently. Preserve the iMessage approval boundary.
+2. When ready to connect, open **Telegram → Connect a bot** in Photon. Create the bot, have the tester start a private chat, then verify Inbox, the signed event and reply delivery.
+3. Check [plan allowances](https://photon.codes/docs/beta/plans-and-billing/plans) before trying other channels. Free includes one email domain. Email, SMS and voice usage are billed separately.
+
+Follow [Photon’s terms](https://photon.codes/terms-of-services). Document required consent, honor opt-outs and disclose automation where required. Keep clinic examples synthetic. Exclude regulated health information, payment card data and government IDs.

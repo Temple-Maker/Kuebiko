@@ -16,6 +16,7 @@ export function orderedSpans(spans: readonly Span[]) {
   );
 }
 const useful = new Set([
+  "primitive",
   "opened",
   "bills",
   "review",

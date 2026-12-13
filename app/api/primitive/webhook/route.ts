@@ -1,3 +1,4 @@
+import { acceptContactEmail } from "@/lib/personal/incoming";
 import { config } from "@/lib/config";
 import { verifyPrimitiveSignature } from "@/lib/adapters/webhooks";
 import { recordInboundEmail } from "@/lib/adapters/primitive";
@@ -27,6 +28,6 @@ export async function POST(req: Request) {
   if (endpointId && event?.delivery?.endpoint_id !== endpointId)
     return new Response("wrong endpoint", { status: 403 });
 
-  await recordInboundEmail(event);
+  if (!await acceptContactEmail(event)) await recordInboundEmail(event);
   return Response.json({ ok: true });
 }

@@ -49,6 +49,14 @@ export function verifyPhoneTrace(run: Run, raw: unknown) {
     !run.summary
   )
     return false;
+  if (run.primitiveSource) {
+    const event = run.steps.filter((s) => s.tool === "primitive");
+    const spans = trace.spans.filter((s) => s.name === "florence.primitive");
+    if (event.length !== 1 || spans.length !== 1 ||
+        typeof event[0].output !== "string" ||
+        (run.primitiveSource === "verified") !== event[0].output.startsWith("I checked the original email in Primitive") ||
+        ![event[0].output, JSON.stringify(event[0].output)].includes(spans[0].output || "")) return false;
+  }
   const important = trace.spans.filter(
     (s) => milestones.includes(s.name) || s.name === "florence.stopped",
   );

@@ -1,0 +1,104 @@
+.page {
+  max-width: 650px;
+  height: auto;
+  padding: clamp(16px, 4vw, 44px) 14px;
+  gap: 16px;
+}
+.page > a {
+  align-self: flex-start;
+  padding: 6px;
+  font-size: 15px;
+}
+.card {
+  padding: clamp(18px, 5vw, 36px);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: #fffefa;
+}
+.card h1 {
+  font-size: clamp(32px, 7vw, 44px);
+  margin: 0 0 12px;
+  text-wrap: balance;
+}
+.card p {
+  font-size: 15px;
+  color: var(--muted);
+  margin: 0;
+}
+.card p[role] {
+  margin-top: 16px;
+  color: var(--green);
+}
+.card p[role="alert"] {
+  color: #8a381e;
+}
+.card form,
+.card fieldset {
+  display: block;
+  border: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  min-width: 0;
+  margin: 0;
+}
+.card label {
+  display: block;
+  margin-top: 18px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.card label span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.card input,
+.card textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid #b8c7b7;
+  border-radius: 12px;
+  color: var(--ink);
+  background: white;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  resize: vertical;
+}
+.card textarea:focus-visible {
+  outline: 3px solid #dd692e;
+  outline-offset: 3px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 24px;
+}
+.actions button {
+  width: auto;
+  height: auto;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 24px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.actions button[type="button"] {
+  color: #8a381e;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: none;
+}
+.actions button[type="button"]:hover:not(:disabled) {
+  background: #fceddf;
+}
+@media (max-width: 470px) {
+  .actions button {
+    width: 100%;
+  }
+}

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Family, Fact } from "@/lib/family/record";
 import type { activityReview } from "@/lib/agent/feedback";
 import type { Message, Run } from "@/lib/store";
@@ -22,8 +22,16 @@ type ViewRun = Pick<
   current: boolean;
   eventCount: number;
 };
+type WebJob = {
+  status: "running" | "needs_input" | "succeeded" | "failed" | "uncertain";
+  detail: string;
+  host?: string;
+  viewerUrl?: string;
+  events: number;
+};
 type State = {
   approvalId?: string;
+  webJob?: WebJob;
   family?: Family;
   appointments?: string[];
   messages: Message[];
@@ -33,9 +41,14 @@ type State = {
   lessons: string[];
 };
 const prompts = [
+  "Personal tools",
+  "My tasks",
+  "What's in my inbox?",
+  "Appointment providers",
+];
+const clinicPrompts = [
   "Fill out a form",
   "Book an appointment",
-  "What's in my inbox?",
   "My appointments",
 ];
 const familyPrompts = [
@@ -105,7 +118,7 @@ function Blossom() {
 function Limits({ limits }: { limits: State["limits"] }) {
   return (
     <div className="limits">
-      <div className="eyebrow">Spending limits</div>
+      <div className="eyebrow">Test spending limits</div>
       <p>${limits.single} per payment</p>
       <p>
         ${limits.spent} of ${limits.daily} today
@@ -115,7 +128,7 @@ function Limits({ limits }: { limits: State["limits"] }) {
         value={limits.spent}
         max={limits.daily}
       />
-      <small>I’ll always ask before paying.</small>
+      <small>These limits apply to simulated payments.</small>
     </div>
   );
 }
@@ -127,25 +140,83 @@ function Suggestions({
   busy: boolean;
   send: (prompt: string) => void;
 }) {
-  const promptButton = (prompt: string) => (
-    <button key={prompt} disabled={busy} onClick={() => send(prompt)}>
-      {prompt}
-    </button>
-  );
+  const promptButton = (prompt: string) => {
+    const request =
+      prompt === "Book an appointment" || prompt === "Fill out a form"
+        ? prompt + " at Bright Steps"
+        : prompt;
+    return (
+      <button key={prompt} disabled={busy} onClick={() => send(request)}>
+        {prompt}
+      </button>
+    );
+  };
   return (
     <div className="prompts">
       {prompts.map(promptButton)}
+      <a href="/preferences">Contact details</a>
+      <div
+        className="clinic-prompts"
+        role="group"
+        aria-labelledby="clinic-label"
+      >
+        <div className="eyebrow" id="clinic-label">
+          Bright Steps · Test clinic
+        </div>
+        <div className="prompts">{clinicPrompts.map(promptButton)}</div>
+      </div>
       <details
         onToggle={(e) => {
           if (e.currentTarget.open)
             e.currentTarget.scrollIntoView({ block: "nearest" });
         }}
       >
-        <summary>Bills and family questions</summary>
+        <summary>Test bills and family questions</summary>
         <div className="prompts">{familyPrompts.map(promptButton)}</div>
       </details>
     </div>
   );
+}
+
+function isHttpsLink(line: string) {
+  if (!/^https:\/\/[a-z0-9.-]+(?:[/?#][^\s<>"\\\p{Cc}\p{Cf}]*)?$/iu.test(line))
+    return false;
+  try {
+    const url = new URL(line);
+    return !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function replyText(text: string) {
+  const research = text.startsWith("Web research · ");
+  const schedule = text.match(
+    /\n(https:\/\/cal\.com\/[a-z0-9][a-z0-9_-]{0,99}\/[a-z0-9][a-z0-9_-]{0,99})$/i,
+  )?.[1];
+  // Discard the supplied host. The authenticated calendar route is local.
+  const calendar = text.match(
+    /\nhttps?:\/\/[^/\s]+(\/api\/calendar\?event=[A-Za-z0-9_-]{43})$/,
+  )?.[1];
+  if (!research && !schedule && !calendar) return text;
+  return text.split(/(\n)/).map((line, i, parts) => {
+    const last = i === parts.length - 1;
+    const href = research
+      ? isHttpsLink(line) && line
+      : last && (calendar || schedule);
+    if (!href) return line;
+    return (
+      <a
+        key={i}
+        className="reply-link"
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+      >
+        {href === calendar ? "Download calendar file (.ics) ↗" : line}
+      </a>
+    );
+  });
 }
 
 function ChatMessage({
@@ -155,18 +226,18 @@ function ChatMessage({
   message: Message;
   onSteps: () => void;
 }) {
-  // Only Florence's trailing recap links can open a trace. The live viewer
-  // comes from the active run, never a link in a message.
+  // Keep approval and recap links separate. The live viewer comes from the run.
   const outgoing = message.direction === "out";
   const suffix = outgoing
     ? message.text.match(/ (Watch live|Steps) (https?:\/\/\S+)$/)
     : null;
   const steps = suffix?.[1] === "Steps" ? suffix[2] : undefined;
+  const body = suffix ? message.text.slice(0, suffix.index) : message.text;
   return (
     <div className={"message " + message.direction}>
       {outgoing && <Blossom />}
       <div>
-        {suffix ? message.text.slice(0, suffix.index) : message.text}
+        {outgoing && !suffix ? replyText(body) : body}
         {steps && <button onClick={onSteps}>See steps ↗</button>}
         {steps?.startsWith("https://app.traceroot.ai/") && (
           <a href={steps} rel="noreferrer" target="_blank">
@@ -247,12 +318,72 @@ function Facts({
     </div>
   );
 }
-function Activity({ runs, lessons }: { runs: ViewRun[]; lessons: string[] }) {
+const webStatus = {
+  running: "Web task in progress",
+  needs_input: "Web task needs your reply",
+  succeeded: "Web task completed",
+  failed: "Web task stopped",
+  uncertain: "Web task outcome unconfirmed",
+};
+
+function WebTask({
+  job,
+  stale,
+  busy,
+  onStop,
+}: {
+  job: WebJob;
+  stale: boolean;
+  busy: boolean;
+  onStop: () => void;
+}) {
+  const running = job.status === "running";
+  const viewer = running && !stale && job.viewerUrl;
+  return (
+    <div className={"working web-task " + job.status}>
+      <div role="status">
+        <strong>{webStatus[job.status]}</strong>
+        <div className="web-meta">
+          {job.host && (
+            <>
+              <bdi>{job.host}</bdi> ·{" "}
+            </>
+          )}
+          {job.events} {job.events === 1 ? "event" : "events"}
+        </div>
+        <span>{job.detail}</span>
+      </div>
+      {(running || job.status === "needs_input") && (
+        <div className="web-actions">
+          {viewer && isHttpsLink(viewer) && (
+            <a href={viewer} target="_blank" rel="noreferrer">
+              Watch live ↗
+            </a>
+          )}
+          <button disabled={busy} onClick={onStop}>
+            Stop web task
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Activity({
+  runs,
+  lessons,
+  webTask,
+}: {
+  runs: ViewRun[];
+  lessons: string[];
+  webTask: ReactNode;
+}) {
   return (
     <div className="facts">
       <div className="eyebrow">Browser history</div>
       <h1>Activity</h1>
-      {!runs.length && (
+      {webTask}
+      {!webTask && !runs.length && (
         <p>When I work on a chore, you’ll see each step here.</p>
       )}
       {runs.map((r, i) => (
@@ -346,9 +477,26 @@ export default function Home() {
   const latest = state?.messages.at(-1);
   const waiting = last?.status === "waiting_approval";
   const active = last?.status === "running" || waiting;
-  const outcome = last?.current && !active && (last.error || last.summary);
+  const job = state?.webJob;
+  const webActive = job?.status === "running" || job?.status === "needs_input";
+  const idle = !active && !webActive;
+  const outcome = last?.current && idle && (last.error || last.summary);
   const pending = waiting && state?.approvalId;
-  const empty = !latest && !last;
+  // Runs are newest first. Never fall back to an older successful booking.
+  const booking = state?.runs.find(
+    (r) => r.current && r.choreId === "book-appointment",
+  );
+  const offerEmail =
+    idle &&
+    !stale &&
+    booking?.status === "succeeded" &&
+    booking.review?.verified &&
+    (panel === "suggestions" ||
+      (!panel &&
+        booking === last &&
+        latest?.direction === "out" &&
+        latest.text === booking.summary));
+  const empty = !latest && !last && !job;
   const canSend = !!draft.trim() && !/^feedback:$/i.test(draft.trim());
 
   async function refresh(force = false) {
@@ -394,8 +542,10 @@ export default function Home() {
     tab,
     empty,
     active,
+    job?.status,
     waiting,
     outcome,
+    offerEmail,
     panel,
     stale,
     sendError,
@@ -427,6 +577,17 @@ export default function Home() {
       setBusy(false);
     }
   }
+  const webTask = job && (
+    <WebTask
+      job={job}
+      busy={busy}
+      stale={stale}
+      onStop={() => {
+        setTab("Chat");
+        void send("stop web task");
+      }}
+    />
+  );
   return (
     <main>
       <header>
@@ -444,7 +605,7 @@ export default function Home() {
             </button>
           ))}
         </nav>
-        <span className="demo">Test family</span>
+        <span className="demo">Purchases off</span>
         {state && (
           <div className="phone-limits">
             <button
@@ -465,7 +626,7 @@ export default function Home() {
       </header>
       <section>
         <aside>
-          <div className="eyebrow">Your household</div>
+          <div className="eyebrow">Test household</div>
           <h2>The Bells</h2>
           <div className="person">
             <span>M</span>
@@ -481,8 +642,7 @@ export default function Home() {
           </div>
           {state && <Limits limits={state.limits} />}
           <div className="connection">
-            <span /> {state?.photon ? "Photon configured" : "Web demo"}
-            <small>Simulated payments only</small>
+            <span /> {state?.photon ? "Photon configured" : "Web chat"}
           </div>
         </aside>
         <div className="panel">
@@ -511,7 +671,11 @@ export default function Home() {
               <p className="facts">Waiting for the first family email.</p>
             )
           ) : tab === "Activity" ? (
-            <Activity runs={state.runs} lessons={state.lessons} />
+            <Activity
+              runs={state.runs}
+              lessons={state.lessons}
+              webTask={webTask}
+            />
           ) : (
             <>
               <div
@@ -520,15 +684,15 @@ export default function Home() {
                 role="log"
                 aria-label="Conversation with Florence"
               >
-                {empty && (
+                {empty && !panel && (
                   <div className="intro">
                     <Blossom />
-                    <h1>
-                      Hi Alex, what can I<br />
-                      take care of?
-                    </h1>
-                    <p>Type a message or tap a request to send it.</p>
-                    <Suggestions busy={busy} send={send} />
+                    <h1>What would you like me to do?</h1>
+                    <p>
+                      Describe a task in your own words. Include a public link
+                      if you have one.
+                    </p>
+                    <small>Leave out passwords and payment details.</small>
                   </div>
                 )}
                 {state.messages.map((m) => (
@@ -549,13 +713,38 @@ export default function Home() {
                       <div>{outcome}</div>
                     </div>
                   )}
+                {idle &&
+                  job &&
+                  !state.messages.some(
+                    (m) => m.direction === "out" && m.text.includes(job.detail),
+                  ) &&
+                  webTask}
                 {busy && <div className="sending">Sending…</div>}
-                {!empty && !active && (
-                  <div id="suggestions" hidden={panel !== "suggestions"}>
-                    <Suggestions busy={busy} send={send} />
+                {idle && (
+                  <div
+                    id="suggestions"
+                    hidden={!offerEmail && panel !== "suggestions"}
+                  >
+                    {offerEmail && (
+                      <div className="prompts booking-email">
+                        <button
+                          disabled={busy}
+                          aria-describedby="booking-email-hint"
+                          onClick={() => send("Email my booking confirmation")}
+                        >
+                          Email confirmation
+                        </button>
+                        <small id="booking-email-hint">
+                          Review a draft for your latest booking.
+                        </small>
+                      </div>
+                    )}
+                    <div id="suggestion-list" hidden={panel !== "suggestions"}>
+                      <Suggestions busy={busy} send={send} />
+                    </div>
                   </div>
                 )}
-                {!active && (
+                {idle && (
                   <div id="feedback" hidden={panel !== "feedback"}>
                     {last ? (
                       <>
@@ -599,6 +788,7 @@ export default function Home() {
                     <button onClick={() => setSendError(false)}>Dismiss</button>
                   </div>
                 )}
+                {webActive && webTask}
                 {active && (
                   <div className="working">
                     <div role="status">
@@ -643,21 +833,17 @@ export default function Home() {
                     </button>
                   </div>
                 )}
-                {!active && (
+                {idle && (
                   <div className="shortcuts">
-                    {!empty && (
-                      <button
-                        aria-expanded={panel === "suggestions"}
-                        aria-controls="suggestions"
-                        onClick={() =>
-                          setPanel(
-                            panel === "suggestions" ? null : "suggestions",
-                          )
-                        }
-                      >
-                        Suggestions
-                      </button>
-                    )}
+                    <button
+                      aria-expanded={panel === "suggestions"}
+                      aria-controls="suggestion-list"
+                      onClick={() =>
+                        setPanel(panel === "suggestions" ? null : "suggestions")
+                      }
+                    >
+                      Suggestions
+                    </button>
                     {last && (
                       <button
                         disabled={busy}
@@ -688,7 +874,7 @@ export default function Home() {
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder={
-                      active ? "Reply to Florence…" : "Message Florence…"
+                      idle ? "Type a task or question…" : "Reply to Florence…"
                     }
                     enterKeyHint="send"
                     aria-label="Message Florence"
@@ -697,7 +883,7 @@ export default function Home() {
                     ↑
                   </button>
                 </form>
-                <small>Test family · Simulated payments only</small>
+                <small>Purchases off · Clinic uses test data</small>
               </div>
             </>
           )}

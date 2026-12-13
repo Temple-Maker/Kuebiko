@@ -1,3 +1,5 @@
+import {personal,useConversation} from "./personal";
+import {converse} from "./autonomy/assistant";
 import { recoverExpiredRuns } from "./care/recovery";
 import { handleFeedback } from "./agent/feedback";
 import { handleMailText } from "./mailbox";
@@ -20,6 +22,11 @@ export async function handleInboundText(
   recoverExpiredRuns();
   text = text.trim();
   const photonId = by === "photon" ? context.photonId : undefined;
+  const origin={by,sentAt:context.sentAt,photonId};
+  if(process.env.KUEBIKO_AUTONOMY==="1"&&/^help[.!?]?$/i.test(text))return "Tell me what you need. I can help plan an outing, look up openings, work on a public form, send email, or keep track of things. I’ll ask when I need an answer. Purchases are off. Say Bright Steps for the test clinic.";
+  const result=await personal(text,origin);
+  if(result!==undefined)return result;
+  if(useConversation(text))return converse(text,origin);
   if (/^start new demo$/i.test(text)) return newScenario();
   if (/^(?:help|hello|hi|what can you do)[!?.]*$/i.test(text))
     return "I can help with Maya’s Bright Steps visits, forms and copays. Try “Book an appointment”, “Fill out a form”, “What do I owe?” or “What’s in my inbox?” I’ll show details and wait for approval before submitting.";
@@ -212,6 +219,7 @@ export async function handleInboundText(
     (!report && !/\b(pay|settle|take care of|cover|handle)\b/i.test(text))
   )
     return "Which provider and chore did you mean?";
+  if(account.id==="electric" && process.env.KUEBIKO_AUTONOMY==="1") return "I can’t make real payments.";
   if (account.id === "electric" && report)
     return "I can only dispute the duplicate therapy charge.";
   const chore =

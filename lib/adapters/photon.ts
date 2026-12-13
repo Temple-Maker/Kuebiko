@@ -116,6 +116,7 @@ export function recordPhotonInbound(evt: PhotonEvent) {
     if (
       /^pair(?:\s|$)/i.test(text) ||
       spaceId !== pinned ||
+      (db.photonSpace?.senderId && db.photonSpace.senderId !== senderId) ||
       (db.photonSpace?.personId && db.photonSpace.personId !== msg.sentBy?.id)
     )
       return;
@@ -124,6 +125,7 @@ export function recordPhotonInbound(evt: PhotonEvent) {
       id: key,
       channel: "photon",
       direction: "in",
+      photonOrigin:{personId:msg.sentBy!.id!,spaceId,senderId,projectId: config.photon.projectId, sentAt:msg.createdAt ?? ""},
       text,
       at: now(),
     });

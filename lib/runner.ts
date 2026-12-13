@@ -1,3 +1,4 @@
+import { checkSource } from "./mailbox/source";
 import { isCare, type CareRequest } from "./care/types";
 import { spawn } from "node:child_process";
 import { runChore } from "./agent/run";
@@ -20,6 +21,14 @@ export async function startRunInBackground(
     });
   }
   const run = reserve(choreId, { userId, request, care, photonRequestIds });
+  const source = userId === "me" ? await checkSource(choreId, run.id) : undefined;
+  if (source) {
+    update((db) => {
+      const current = db.runs.find((r) => r.id === run.id)!;
+      current.primitiveSource = source;
+    });
+    run.primitiveSource = source;
+  }
   const isolated =
     process.env.USE_SMOL === "1" ||
     (mode() === "notte" && process.env.USE_SMOL !== "0");
