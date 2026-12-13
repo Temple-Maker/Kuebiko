@@ -17,3 +17,7 @@ Built the server-rendered portal, saved account lookup, free-text chat, a constr
 ## 11:31 · Phase 2b
 
 Twelve JSON fixtures use the same ingestion function as signed Primitive webhooks. Nine current facts have sender, date and source, with Dec 15 retained only in history. The new time is Dec 16 at 4:30 PM, the IEP is Dec 17 at 10 AM, and the email trap changed nothing and raised one warning. The record activates pre-registered account destinations. Source emails and run history are visible from chat. Confirmed the IEP answer over HTTP, 42 tests passed. No Primitive key, so seed was local and classification used the restricted offline parser. The earlier dispute was verified as DSP-382CE89F. Next are approval binding, limits and trace playback.
+
+## 11:34 · Phase 3
+
+48 tests passed, including caps, stale and duplicate decisions, simultaneous approvals, changed totals, wrong payees, $90 including the duplicate and autopay. The final read is checked before a single-use spend reservation under a cross-process lock. The recap fetches the documented traceroot full trace, accepts ordered narrative spans only, and uses the same saved events if unavailable. Local playback returned the verified dispute reference. MCP returned HTTP 401 without a key, so no live trace was read. Next are repeatable isolated browser evals, the benchmark and a smol retry.

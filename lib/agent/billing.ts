@@ -67,12 +67,19 @@ export async function billing(chore:string,opts:BillingOptions={}):Promise<Run>{
           const intent=review(page,chore);
           await event("review",payment?"I checked the $45 copay alone, with autopay off.":"I checked the duplicate and the reason for disputing it.");
           patch({status:"waiting_approval"});
+          await event("asked",payment?"I asked before paying.":"I asked before filing.");
           const a=await requestApproval({runId:run.id,payee:intent.payee,amountUsd:intent.amountUsd,action:intent.action,reason:"Maya’s speech therapy"});
           patch({status:"running"});
           if(a.status!=="approved") throw Error(a.status==="expired"?"Approval timed out. I stopped.":a.decidedBy?.startsWith("policy:")?a.decidedBy.slice(8):"I stopped at your request.");
-          await event("approved","I asked for your OK and received it.");
-          const final=review(await look(),chore);
-          if(JSON.stringify(final)!==JSON.stringify(intent)||!consumeApproval(run.id)) throw Error("The approval is no longer valid. I stopped.");
+          await event("approved","You said yes.");
+          const fresh=await look();
+          let final;
+          try {final=review(fresh,chore);}
+          catch {
+            update(db=>Object.assign(db.approvals.find(x=>x.id===a.id)!,{status:"denied",decidedBy:"Changed review"}));
+            throw Error("The approval no longer matches the page. I stopped. Shall I check the bill again?");
+          }
+          if(JSON.stringify(final)!==JSON.stringify(intent)||!consumeApproval(run.id,final,a.id)) throw Error("The approval is no longer valid. I stopped.");
           await observe({name:"browser.commit",type:"tool"},async()=>browser!.act({ref:final.ref,operation:"click"}));
           const proof=await look();
           const receipt=current().receipt;

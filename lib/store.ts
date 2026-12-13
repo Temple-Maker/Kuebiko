@@ -38,6 +38,8 @@ export type Approval = {
   decidedBy?: string;
   createdAt: string;
   decidedAt?: string;
+  expiresAt:string;
+  usedAt?:string;
   used?: boolean;
 };
 export type Lesson = { choreId: string; text: string; fromRunId: string; at: string };

@@ -32,7 +32,7 @@ export async function fetchTrace(traceId: string): Promise<unknown | undefined> 
   if (!config.traceroot.enabled) return undefined;
   const host = process.env.TRACEROOT_HOST_URL ?? "https://app.traceroot.ai";
   const res = await fetch(`${host}/api/v1/public/traces/${traceId}?fields=full`, {
-    headers: { Authorization: `Bearer ${process.env.TRACEROOT_API_KEY}` },
-  });
-  return res.ok ? res.json() : undefined;
+    signal:AbortSignal.timeout(3500), headers: { Authorization: `Bearer ${process.env.TRACEROOT_API_KEY}` },
+  }).catch(()=>undefined);
+  return res?.ok ? res.json().catch(()=>undefined) : undefined;
 }

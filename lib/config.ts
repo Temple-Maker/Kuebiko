@@ -1,5 +1,5 @@
 // All configuration lives here. Every value comes from the environment (see .env.example).
-const num = (v: string | undefined, d: number) => (v && !Number.isNaN(Number(v)) ? Number(v) : d);
+const num = (v: string | undefined, d: number) => (v ? Number.isFinite(Number(v)) && Number(v)>=0 ? Number(v) : 0 : d);
 const bool = (v: string | undefined) => v === "1" || v === "true";
 
 export const config = {

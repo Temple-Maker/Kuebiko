@@ -52,7 +52,7 @@ export default function Home(){
       setError("");
     }catch{setError("Can’t reach Florence. Check the local app or your access link.");}
   }
-  useEffect(()=>{void refresh();setWatch(location.search.includes("watch="));const timer=setInterval(refresh,1300);return()=>clearInterval(timer);},[]);
+  useEffect(()=>{void refresh();if(location.search.includes("activity="))setTab("Activity");setWatch(location.search.includes("watch="));const timer=setInterval(refresh,1300);return()=>clearInterval(timer);},[]);
   useEffect(()=>{if(log.current)log.current.scrollTop=log.current.scrollHeight;},[state?.messages.length,tab,active,waiting]);
   async function send(text:string){
     if(busy||!text.trim()) return;
@@ -90,7 +90,7 @@ export default function Home(){
           </div>
           {state?.messages.map(m=><div key={m.id} className={"message "+m.direction}>
             {m.direction==="out"&&<Blossom/>}
-            <div>{m.text.split(" Watch live ")[0]}{m.failed&&<small>Phone delivery failed</small>}</div>
+            <div>{m.text.split(" Watch live ")[0].split(" Steps http")[0]}{m.text.includes(" Steps http")&&<button onClick={()=>setTab("Activity")}>See steps ↗</button>}{m.failed&&<small>Phone delivery failed</small>}</div>
           </div>)}
           {active&&<div className="working">{waiting?"Waiting for your reply":last.events.at(-1)||"Opening the portal…"}
             {last.viewerUrl&&(last.mode==="chrome"?<button onClick={()=>setWatch(true)}>Watch live ↗</button>:<a href={last.viewerUrl} rel="noreferrer" target="_blank">Watch live ↗</a>)}

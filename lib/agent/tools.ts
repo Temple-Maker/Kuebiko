@@ -107,7 +107,18 @@ async function gate(ctx: ToolCtx, ref: string, operation: string) {
   if (label === undefined)
     return { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` };
   if (operation !== "PRESS_ENTER" && !isSensitiveLabel(label)) return undefined;
-  if (consumeApproval(ctx.runId)) return undefined;
+  // The legacy ParaBank chore has exactly one allowed transfer. Read input
+  // values again at the commit boundary, independently of the model.
+  const form=await notte().sessions.execute(ctx.sessionId,{type:"evaluate_js",code:`(() => {
+    const fields = [...document.querySelectorAll('input')];
+    const value = (suffix) => fields.find(e=>e.name.toLowerCase().split('.').pop()===suffix)?.value;
+    return {amountUsd:Number(value('amount')),payee:value('name'),host:location.hostname};
+  })()`});
+  const raw=(form.data as {markdown?:string})?.markdown;
+  if(raw) {
+    const actual=JSON.parse(raw);
+    if(actual.host==="parabank.parasoft.com"&&consumeApproval(ctx.runId,actual)) return undefined;
+  }
   return {
     blocked: true,
     message: `"${label}" commits a payment or an irreversible change. Call request_approval first, then click it again.`,

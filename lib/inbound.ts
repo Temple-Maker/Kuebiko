@@ -1,3 +1,4 @@
+import { recap } from "./agent/recap";
 import { answer } from "./family/record";
 import { read } from "./store";
 import { lookupAccount, pay, dispute } from "./accounts";
@@ -16,7 +17,7 @@ export async function handleInboundText(text:string,by:string):Promise<string>{
   }
   const last=db.runs.at(-1);
   if(/^status\b/i.test(text)) return last?.summary||last?.error||(last?"I’m still working on it.":"No runs yet.");
-  if(/what did you|why did|steps|run cost/i.test(text)) return last?.steps.filter(s=>s.tool!=="observe").map(s=>s.output).join(" ")||"No steps yet.";
+  if(/what (did|have) you|why (did|have)|^why|^steps|run cost|cost.*run|how much.*(cost|spend)|what happened/i.test(text)) return last?recap(last,text):"No steps yet.";
   if(/https?:|www\.|\b(don’t|don't|do not|never|stop|cancel)\b/i.test(text)) return "I won’t start anything. Tell me the provider and what you need in your own words.";
   if(!/\b(pay|settle|cover|handle|take care of|dispute|contest|challenge|flag|report)\b/i.test(text)) {
     const info=answer(text);

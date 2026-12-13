@@ -1,54 +1,75 @@
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {beforeEach,expect,it} from "vitest";
+import {config} from "@/lib/config";
+import {now,read,update} from "@/lib/store";
+import {clinic,pay} from "@/lib/accounts";
+import {requestApproval,consumeApproval,decide} from "@/lib/trust/approvals";
+import {review} from "@/lib/trust/review";
+import {ingest} from "@/lib/family/record";
+import samples from "@/lib/family/mail.json";
+import {parseApprovalReply} from "@/lib/adapters/webhooks";
 
-// Isolated store + mocked channels for each test.
-beforeEach(() => {
-  vi.resetModules();
-  process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "hb-"));
-  process.env.MAX_PER_PAYMENT_USD = "100";
-  process.env.MAX_DAILY_USD = "120";
-  process.env.PHOTON_MOCK = "1";
-  process.env.PRIMITIVE_MOCK = "1";
+beforeEach(async()=>{
+  config.dataDir=fs.mkdtempSync(os.tmpdir()+"/kuebiko-test-");
+  config.trust.maxDailyUsd=80;
+  config.trust.maxPerPaymentUsd=100;
+  process.env.FAMILY_OFFLINE="1";
+  await ingest(samples[4],"me",false);
+  update(db=>["r1","r2"].forEach(id=>db.runs.push({id,choreId:pay,userId:"me",startedAt:now(),status:"running",steps:[]})));
 });
-
-const load = async () => ({ ...(await import("@/lib/trust/approvals")), ...(await import("@/lib/store")) });
-
-describe("approvals", () => {
-  it("denies over-limit requests without asking anyone", async () => {
-    const { requestApproval } = await load();
-    const a = await requestApproval({ runId: "r1", action: "bill payment", payee: "X", amountUsd: 500, reason: "" }, { waitMs: 50 });
-    expect(a.status).toBe("denied");
-    expect(a.decidedBy).toMatch(/per-payment limit/);
-  });
-
-  it("waits for a human, then the approval can be used exactly once", async () => {
-    const { requestApproval, decide, consumeApproval, read } = await load();
-    const pending = requestApproval({ runId: "r2", action: "bill payment", payee: "X", amountUsd: 40, reason: "" }, { waitMs: 5000, pollMs: 20 });
-    await new Promise((r) => setTimeout(r, 100));
-    const id = read().approvals[0].id;
-    decide(id.slice(-6), true, "test");
-    expect((await pending).status).toBe("approved");
-    expect(consumeApproval("r2")?.id).toBe(id);
-    expect(consumeApproval("r2")).toBeUndefined();
-  });
-
-  it("expires when nobody answers", async () => {
-    const { requestApproval } = await load();
-    const a = await requestApproval({ runId: "r3", action: "x", payee: "X", amountUsd: 1, reason: "" }, { waitMs: 60, pollMs: 20 });
-    expect(a.status).toBe("expired");
-  });
-
-  it("counts used approvals against the daily limit", async () => {
-    const { requestApproval, decide, consumeApproval, read } = await load();
-    const p = requestApproval({ runId: "r4", action: "x", payee: "X", amountUsd: 90, reason: "" }, { waitMs: 5000, pollMs: 20 });
-    await new Promise((r) => setTimeout(r, 100));
-    decide(read().approvals[0].id, true, "test");
-    await p;
-    consumeApproval("r4");
-    const second = await requestApproval({ runId: "r5", action: "x", payee: "X", amountUsd: 40, reason: "" }, { waitMs: 50 });
-    expect(second.status).toBe("denied");
-    expect(second.decidedBy).toMatch(/daily limit/);
-  });
+const intent={runId:"r1",payee:clinic,action:"payment",amountUsd:45,reason:"copay"};
+const ask=(input=intent,waitMs=2000)=>requestApproval(input,{waitMs,pollMs:10});
+function approve(){
+  const a=read().approvals.at(-1)!;
+  return decide(a.id.slice(-6),true,"web");
+}
+it("denies over cap without asking",async()=>{
+  config.trust.maxPerPaymentUsd=40;
+  expect((await ask()).decidedBy).toMatch(/per-payment/);
+  expect(read().messages).toHaveLength(0);
+});
+it("binds a saved payee even with an empty environment allowlist",async()=>{
+  expect((await ask({...intent,payee:"Other"})).status).toBe("denied");
+});
+it("checks the statement amount independently of the cap",async()=>{
+  config.trust.maxDailyUsd=120;
+  expect((await ask({...intent,amountUsd:90})).status).toBe("denied");
+});
+it("requires an affirmative reply and consumes it once",async()=>{
+  const p=ask();
+  expect(consumeApproval("r1",intent)).toBeUndefined();
+  approve();
+  expect((await p).status).toBe("approved");
+  expect(consumeApproval("r1",intent)?.used).toBe(true);
+  expect(consumeApproval("r1",intent)).toBeUndefined();
+});
+it("checks combined daily spend again even for two simultaneous approvals",async()=>{
+  const p=ask();approve();
+  const q=ask({...intent,runId:"r2"});approve();
+  await Promise.all([p,q]);
+  expect(consumeApproval("r1",intent)).toBeTruthy();
+  expect(consumeApproval("r2",intent)).toBeUndefined();
+  expect((await ask()).decidedBy).toMatch(/daily/);
+});
+it("never transfers approval to a new total",async()=>{
+  const p=ask();approve();await p;
+  expect(consumeApproval("r1",{...intent,amountUsd:90})).toBeUndefined();
+  expect(consumeApproval("r1",intent)).toBeUndefined();
+});
+it("expires outstanding requests even on a late yes",async()=>{
+  expect((await ask(intent,30)).status).toBe("expired");
+  expect(approve()).toBeUndefined();
+  expect(consumeApproval("r1",intent)).toBeUndefined();
+});
+it("does not treat qualified language as a yes",()=>{
+  expect(parseApprovalReply("yes but wait")).toBeUndefined();
+  expect(parseApprovalReply("ok, don't pay")).toBeUndefined();
+});
+const text="Provider: "+clinic+"\nInvoice: BS-104\nTotal: $45.00\nAutopay: Off\nCard ending in 4242";
+const controls=[{label:"Confirm payment",type:"submit",ref:"f1",filled:false,checked:false},{label:"Edit details",type:"a",ref:"f2",filled:false,checked:false}];
+it("requires an unambiguous exact review, even when 45 occurs elsewhere",()=>{
+  expect(review({text,controls},pay).amountUsd).toBe(45);
+  for(const bad of [text.replace("45","90")+"\nCopay $45.00",text.replace("Off","On"),text.replace("104","105"),text.replace("4242","1111"),text+"\nTotal: $90.00",text.replace(clinic,"Other")])
+    expect(()=>review({text:bad,controls},pay)).toThrow();
 });
