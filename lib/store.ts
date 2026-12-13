@@ -1,3 +1,4 @@
+import type { Family } from "./family/record";
 // Tiny JSON-file store. Good enough for a hackathon; swap for Postgres/SQLite when you need to.
 // The web app and the CLI share it, so approvals clicked in the browser unblock a CLI run.
 import fs from "node:fs";
@@ -43,6 +44,8 @@ export type Lesson = { choreId: string; text: string; fromRunId: string; at: str
 /** Every message in or out of Photon / Primitive (or their mocks), so the UI can show the conversation. */
 export type Message = { id: string; channel: "photon" | "email" | "console"; direction: "in" | "out"; text: string; from?: string; at: string; mocked?: boolean; failed?: boolean };
 export type DB = {
+  families:Record<string,Family>;
+  deliveries:string[];
   users: User[];
   sites: Site[];
   runs: Run[];
@@ -53,7 +56,7 @@ export type DB = {
   photonSpace?: { spaceId: string; senderId?: string };
 };
 
-const empty = (): DB => ({ users: [], sites: [], runs: [], approvals: [], lessons: [], messages: [] });
+const empty = (): DB => ({ families:{},deliveries:[],users: [], sites: [], runs: [], approvals: [], lessons: [], messages: [] });
 const file = () => path.resolve(config.dataDir, "db.json");
 
 export function read(): DB {

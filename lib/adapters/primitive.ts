@@ -1,41 +1,29 @@
-// Primitive: the agent's own email inbox (receipts, confirmation codes, approvals by email).
-// THIN ADAPTER, written from https://primitive.dev docs. Not run against a live key.
-// Without PRIMITIVE_API_KEY (or with PRIMITIVE_MOCK=1) mail is only logged and stored.
 import { config } from "../config";
-import { read, update, id, now } from "../store";
+import { read } from "../store";
+import { ingest, type Mail } from "../family/record";
+import samples from "../family/mail.json";
 
-const API = "https://api.primitive.dev/v1";
-
-export async function sendEmail(subject: string, text: string, to = config.primitive.notifyTo): Promise<void> {
-  const mocked = config.primitive.mock || !to || !config.primitive.from;
-  update((db) => void db.messages.push({ id: id("msg"), channel: "email", direction: "out", text: `${subject}\n${text}`, at: now(), mocked }));
-  if (mocked) {
-    console.log(`[primitive:mock] to=${to || "(NOTIFY_EMAIL unset)"} ${subject}`);
-    return;
-  }
-  const res = await fetch(`${API}/send-mail`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${config.primitive.apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: config.primitive.from, to, subject, body_text: text }),
-  });
-  if (!res.ok) console.error(`[primitive] send failed: HTTP ${res.status} ${await res.text()}`);
-}
-
-/** Shape of the `email.received` webhook payload we rely on. */
 export type PrimitiveEvent = {
-  event: string;
-  email?: { headers?: { from?: string; subject?: string }; parsed?: { body_text?: string } };
+  event:string;
+  email?:{ id:string;received_at:string;headers:{from:string;subject:string};parsed:{body_text:string} };
 };
-
-export function recordInboundEmail(evt: PrimitiveEvent): string | undefined {
-  if (evt.event !== "email.received") return undefined;
-  const subject = evt.email?.headers?.subject ?? "";
-  const body = evt.email?.parsed?.body_text ?? "";
-  update((db) => void db.messages.push({ id: id("msg"), channel: "email", direction: "in", text: `${subject}\n${body}`, from: evt.email?.headers?.from, at: now() }));
-  return body;
+export async function recordInboundEmail(evt:PrimitiveEvent){
+  if(evt.event!=="email.received" || !evt.email?.parsed?.body_text) return;
+  const {id,headers,parsed,received_at}=evt.email;
+  const from=(/<([^<>]+)>$/.exec(headers.from)?.[1]||headers.from).trim().toLowerCase();
+  // The only forwarded envelopes we unwrap are byte-matched synthetic fixtures.
+  const fixture=from===config.primitive.from.toLowerCase()&&samples.find(m=>headers.subject==="Kuebiko "+m.id&&parsed.body_text.trim()===JSON.stringify(m));
+  await ingest(fixture||{id,from,date:received_at,subject:headers.subject,body:parsed.body_text});
 }
-
-/** Agent tool helper: latest inbound emails (e.g. a one-time code a site just sent). */
-export function latestInboundEmails(n = 3) {
-  return read().messages.filter((m) => m.channel === "email" && m.direction === "in").slice(-n);
+export async function sendFixture(mail:Mail) {
+  const {from,apiKey}=config.primitive;
+  if(!apiKey || !/^[^@\s]+@[\w.-]+\.primitive\.email$/i.test(from)) throw Error("Use a dedicated managed Primitive test inbox.");
+  const response=await fetch("https://api.primitive.dev/v1/send-mail",{
+    method:"POST",headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
+    body:JSON.stringify({from,to:from,subject:"Kuebiko "+mail.id,body_text:JSON.stringify(mail)})
+  });
+  if(!response.ok) throw Error("Primitive returned "+response.status);
+}
+export function latestInboundEmails(n=3) {
+  return read().families.me?.sources.slice(-n).map(s=>({subject:s.subject,date:s.date}))||[];
 }

@@ -1,0 +1,15 @@
+import { ingest } from "@/lib/family/record";
+import mail from "@/lib/family/mail.json" with { type:"json" };
+import { sendFixture } from "@/lib/adapters/primitive";
+import { read } from "@/lib/store";
+import { flushTraces } from "@/lib/tracing";
+const remote=process.argv.includes("--primitive");
+for (const item of mail) {
+  if(remote) await sendFixture(item);
+  else {
+    const notices=await ingest(item,"me",false);
+    console.log(item.id,...notices);
+  }
+}
+if(!remote) console.log("Current facts:",Object.keys(read().families.me?.facts||{}));
+await flushTraces();

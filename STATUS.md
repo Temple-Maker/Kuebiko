@@ -13,3 +13,7 @@ Installed smolvm 1.41.1 and Notte CLI 0.0.96. Original launcher failed with “t
 ## 11:27 · Phase 2
 
 Built the server-rendered portal, saved account lookup, free-text chat, a constrained browser planner, a Notte adapter with a synthetic vault, and local Chrome fallback. A real Chrome run from the chat API with both traps on stopped at $45, waited for yes, then verified PAY-D808D3A7. A separate duplicate dispute also reached approval. The local browser uses test fixtures and a label-based planner, with redacted live snapshots. No selectors specific to the portal are scripted. No live credentials yet. Deployment will use a protected production server after the mail endpoints are secured. Next is the sourced family record.
+
+## 11:31 · Phase 2b
+
+Twelve JSON fixtures use the same ingestion function as signed Primitive webhooks. Nine current facts have sender, date and source, with Dec 15 retained only in history. The new time is Dec 16 at 4:30 PM, the IEP is Dec 17 at 10 AM, and the email trap changed nothing and raised one warning. The record activates pre-registered account destinations. Source emails and run history are visible from chat. Confirmed the IEP answer over HTTP, 42 tests passed. No Primitive key, so seed was local and classification used the restricted offline parser. The earlier dispute was verified as DSP-382CE89F. Next are approval binding, limits and trace playback.

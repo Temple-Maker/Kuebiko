@@ -44,6 +44,7 @@ export async function billing(chore:string,opts:BillingOptions={}):Promise<Run>{
       patch({traceId});
       const account=lookupAccount(opts.request||"speech therapy",run.userId);
       if(account?.name!==clinic) throw Error("Which provider is this for?");
+      if(payment&&account.amountUsd!==45) throw Error("I couldn’t match a $45 statement in the family record.");
       await event("lookup_account","I matched Maya’s speech therapy to Bright Steps.");
       const url=new URL(account.url);
       url.searchParams.set("ticket",run.ticket!);

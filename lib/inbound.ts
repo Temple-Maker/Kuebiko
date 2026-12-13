@@ -1,3 +1,4 @@
+import { answer } from "./family/record";
 import { read } from "./store";
 import { lookupAccount, pay, dispute } from "./accounts";
 import { decide } from "./trust/approvals";
@@ -17,6 +18,10 @@ export async function handleInboundText(text:string,by:string):Promise<string>{
   if(/^status\b/i.test(text)) return last?.summary||last?.error||(last?"I’m still working on it.":"No runs yet.");
   if(/what did you|why did|steps|run cost/i.test(text)) return last?.steps.filter(s=>s.tool!=="observe").map(s=>s.output).join(" ")||"No steps yet.";
   if(/https?:|www\.|\b(don’t|don't|do not|never|stop|cancel)\b/i.test(text)) return "I won’t start anything. Tell me the provider and what you need in your own words.";
+  if(!/\b(pay|settle|cover|handle|take care of|dispute|contest|challenge|flag|report)\b/i.test(text)) {
+    const info=answer(text);
+    if(info) return info;
+  }
   const account=lookupAccount(text);
   const report=/\b(dispute|contest|challenge|flag|report)\b/i.test(text);
   if(!account||(!report&&!/\b(pay|settle|take care of|cover|handle)\b/i.test(text))) return "Which provider and chore did you mean?";

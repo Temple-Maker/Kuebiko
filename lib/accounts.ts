@@ -1,3 +1,4 @@
+import { read } from "./store";
 import { config } from "./config";
 
 export const clinic = "Bright Steps Pediatric Therapy";
@@ -15,5 +16,9 @@ export function directory() {
 
 export function lookupAccount(text:string, userId="me") {
   const matches = directory().filter(a=>a.match.test(text));
-  return matches.length===1 ? matches[0] : undefined;
+  if(matches.length!==1) return;
+  const account=matches[0], facts=read().families[userId]?.facts;
+  const saved=facts?.[account.id as "therapy"|"electric"];
+  if(saved?.payee!==account.name||saved.portal!==account.url||saved.vault!==account.vault) return;
+  return {...account,url:saved.portal,name:saved.payee,vault:saved.vault,amountUsd:facts?.copay?.amountUsd};
 }

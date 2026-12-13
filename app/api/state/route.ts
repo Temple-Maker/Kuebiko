@@ -1,17 +1,18 @@
 import { read } from "@/lib/store";
-import { chores } from "@/lib/agent/chores";
 import { config } from "@/lib/config";
-
-export const runtime = "nodejs";
-
+import { spentTodayUsd } from "@/lib/trust/approvals";
+export const dynamic="force-dynamic";
 export async function GET() {
-  const db = read();
+  const db=read();
   return Response.json({
-    chores: chores.filter((c) => !c.template).map(({ id, title, loginUrl }) => ({ id, title, loginUrl })),
-    sites: db.sites,
-    runs: db.runs.slice(-5).reverse().map(({ steps, ...r }) => ({ ...r, stepCount: steps.length })),
-    lessons: db.lessons.slice(-8).reverse(),
-    messages: db.messages.slice(-6).reverse(),
-    limits: { maxPerPaymentUsd: config.trust.maxPerPaymentUsd, maxDailyUsd: config.trust.maxDailyUsd },
-  });
+    runs:db.runs.slice(-15).reverse().map(({id,status,startedAt,summary,error,choreId,receipt,mode,steps,viewerUrl})=>({
+      id,status,startedAt,summary,error,choreId,receipt,mode,
+      viewerUrl:status==="running"||status==="waiting_approval"?viewerUrl:undefined,
+      events:steps.filter(s=>typeof s.output==="string"&&s.tool!=="observe").map(s=>String(s.output))
+    })),
+    family:db.families.me,
+    messages:db.messages.filter(m=>m.channel!=="email").slice(-60),
+    limits:{single:config.trust.maxPerPaymentUsd,daily:config.trust.maxDailyUsd,spent:spentTodayUsd()},
+    photon:!config.photon.mock,lessons:db.lessons.slice(-3).map(l=>l.text)
+  },{headers:{"Cache-Control":"no-store"}});
 }

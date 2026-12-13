@@ -1,5 +1,5 @@
 {
-  "name": "hackathon-boilerplate",
+  "name": "kuebiko",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "connect": "tsx --env-file-if-exists=.env scripts/connect.ts",
     "eval": "tsx --env-file-if-exists=.env scripts/eval.ts",
-    "smol": "./smol/run.sh"
+    "smol": "./smol/run.sh",
+    "seed": "tsx --env-file-if-exists=.env scripts/seed.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.120",
