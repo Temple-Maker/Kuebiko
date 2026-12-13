@@ -59,7 +59,9 @@ const envelope = z.object({
 
 function eligible(
   t: z.infer<typeof target>,
-  data: z.infer<typeof envelope>["data"],
+  data:
+    | z.infer<typeof envelope>["data"]
+    | z.infer<typeof reactionEnvelope>["data"],
 ) {
   const db = read();
   const pin = db.photonSpace;
@@ -113,6 +115,114 @@ function publish(dir: string, name: string, json: string) {
   }
 }
 
+// Only a second, explicit opt-in can enable the offline demonstration.
+// This handler has no path to ordinary approvals, jobs or a form URL.
+const reactionEnvelope = envelope.extend({
+  data: envelope.shape.data.extend({
+    object: envelope.shape.data.shape.object.extend({
+      content: z.object({
+        type: z.literal("reaction"),
+        kind: z.literal("native"),
+        reaction: z.literal("like"),
+        text: z.never().optional(),
+        action: z.never().optional(),
+      }),
+    }),
+  }),
+});
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const receiptHash = z.string().regex(/^[0-9a-f]{64}$/);
+const rehearsalGate = z.strictObject({
+  parent: id,
+  owner: receiptHash,
+  start: z.int().positive(),
+  expires: z.int().positive(),
+  targetHash: receiptHash,
+  messageHash: receiptHash,
+});
+
+async function practiceLike(payload: unknown, dir: string, webhook: string) {
+  const load = (name: string) =>
+    fs.readFileSync(path.join(dir, name + ".json"), "utf8");
+  const event = reactionEnvelope.safeParse(payload).data;
+  if (
+    !event ||
+    !webhook ||
+    !fs.existsSync(path.join(dir, "practice-gate.json"))
+  )
+    return;
+  const raw = ["target", "claim", "outcome", "question", "practice-gate"].map(
+    load,
+  );
+  const [initial, record, observed, asked, armed] = raw.map((s) =>
+    JSON.parse(s),
+  );
+  const t = target.parse(initial),
+    g = rehearsalGate.parse(armed);
+  const { object: m } = event.data;
+  const binding = {
+    ...t,
+    parent: g.parent,
+    createdAt: g.start,
+    expiresAt: g.expires,
+  };
+  if (
+    !t.askAfterCorrection ||
+    !t.expectedSuffix ||
+    g.owner !== t.owner ||
+    g.targetHash !== sha(raw[0]) ||
+    g.parent !== asked.providerId ||
+    g.parent === t.parent ||
+    t.retired?.includes(g.parent) ||
+    m.id === t.parent ||
+    !receiptHash.safeParse(record.webhookHash).success ||
+    [record, observed, asked].some(
+      (row) => row.messageHash !== g.messageHash,
+    ) ||
+    observed.applied !== true ||
+    ![record.at, observed.at, asked.at].every(Number.isSafeInteger) ||
+    !(
+      t.createdAt < record.at &&
+      record.at <= observed.at &&
+      observed.at <= asked.at &&
+      asked.at <= g.start &&
+      g.start < g.expires &&
+      g.expires <= t.expiresAt
+    ) ||
+    sha(m.id) === g.messageHash ||
+    sha(webhook) === record.webhookHash ||
+    fs.existsSync(path.join(dir, "practice-result.json")) ||
+    !eligible(binding, event.data)
+  )
+    return;
+  const marker = {
+    messageHash: sha(m.id),
+    webhookHash: sha(webhook),
+    questionHash: sha(g.parent),
+  };
+  const claim = JSON.stringify({ ...marker, at: Date.now() });
+  publish(dir, "practice-claim.json", claim);
+  const current = () =>
+    load("practice-claim") === claim &&
+    ["target", "claim", "outcome", "question", "practice-gate"].every(
+      (name, i) => load(name) === raw[i],
+    ) &&
+    eligible(binding, event.data);
+  const { simulateOnce } = await import("../autonomy/practice-submit");
+  if (!current()) return;
+  const applied = await simulateOnce(t.expectedSuffix);
+  if (current())
+    publish(
+      dir,
+      "practice-result.json",
+      JSON.stringify({
+        ...marker,
+        at: Date.now(),
+        count: applied === true ? 1 : 0,
+      }),
+    );
+}
+
 // Called after webhook signature verification, before recording any message.
 // Match the parent first. Even invalid and late replies to it stay private.
 export async function consumeRehearsal(
@@ -141,8 +251,11 @@ export async function consumeRehearsal(
     if (
       fs.existsSync(questionPath) &&
       JSON.parse(fs.readFileSync(questionPath, "utf8")).providerId === parent
-    )
+    ) {
+      if (verifiedWebhookId)
+        await practiceLike(payload, dir, verifiedWebhookId);
       return true;
+    }
     if (Array.isArray(stored?.retired) && stored.retired.includes(parent))
       return true;
     if (stored?.parent !== parent) return false;

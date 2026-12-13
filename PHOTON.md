@@ -4,7 +4,9 @@
 
 ## What this project can use
 
-The December 13, 2026 read-only check found only iMessage in [Users](https://photon.codes/docs/beta/api-client/sdk/projects/list-users) and no entries in [Resources](https://photon.codes/docs/beta/api-client/sdk/projects/platforms/list-resources). The line type and voice eligibility remain unverified.
+The December 13, 2026 read-only check found only iMessage in [Users](https://photon.codes/docs/beta/api-client/sdk/projects/list-users) and no entries in [Resources](https://photon.codes/docs/beta/api-client/sdk/projects/platforms/list-resources). A second check found one shared iMessage assignment, no voice-capable resources and no voice profiles. [Photon excludes shared lines from incoming calls](https://photon.codes/docs/beta/get-started/voice).
+
+For dial-in calls, [Vapi offers one free US inbound number](https://docs.vapi.ai/free-telephony). [Call time and providers consume credits](https://docs.vapi.ai/billing/pricing-and-success-packages). A separate number could take calls while the current Photon conversation handles private approvals. Caller ID alone would not establish who is speaking. No Vapi number is configured.
 
 [listProjectPlatforms](https://photon.codes/docs/beta/api-client/sdk/projects/platforms/list-project-platforms) returns the same catalog for all projects. It listed `imessage`, `sms`, `telegram`, `voice`, `whatsapp_business`, `whatsapp_personal` and `email`. Connection and delivery need separate checks.
 

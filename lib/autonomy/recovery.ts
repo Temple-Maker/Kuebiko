@@ -28,33 +28,44 @@ function plainReceipt(reply: string) {
     .replace(/\p{Cf}/gu, "")
     .replace(/[*_`]/g, "")
     .replace(/[’‘]/g, "'")
-    .replace(/to[-‐‑ ]do/gi, "todo")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-// Conversation is never evidence of the current list, even when the
-// generated reply resembles a receipt or quotes an earlier task number.
-export function unsupportedListReceipt(reply: string, request: string) {
-  const prose = plainReceipt(reply);
-  const personal = /\b(?:tasks?|reminders?|todos?|my list)\b/i.test(
-    plainReceipt(request),
-  );
-  return (
-    /\b(?:i|we)(?:'ve| have)? (?:just |already |now |successfully )*(?:saved|recorded|logged|added|checked off|marked (?:it|that|task)|cancel(?:l)?ed|deleted|removed|rescheduled|cleared|set (?:up )?(?:your|the|a) reminder)\b(?! \$)/i.test(prose) ||
-    /\b(?:is|are|was|were|it's|that's|they're|both|already|now|still|back|put|added|saved|kept) (?:both |all |now |already |still |back |safely )*(?:on|in|to) (?:your|the) (?:(?:task|todo|reminder) )?list\b/i.test(prose) ||
-    /\b(?:your (?:tasks?|reminders?|(?:(?:task|todo|reminder) )?list) (?:now |still )?(?:includes?|contains?|has|shows?|is empty|is clear|are clear)|(?:tasks?|reminders?) (?:#?\d+ )?(?:(?:is|are|was|were|has been|have been) )?(?:now |successfully |already )*(?:marked (?:as )?(?:done|complete)|done|complete[d]?|saved|added|set|scheduled|cancel(?:l)?ed|cleared|deleted|removed|rescheduled))\b/i.test(prose) ||
-    /\b(?:no|zero|you (?:have|have got)|you've got|you (?:don't|do not) have (?:any )?|i (?:don't|do not) see (?:any )?) *(?:(?:any|no|\d+|one|two|three|open|pending|scheduled|active|upcoming|saved|other|more|remaining|recurring) )*(?:tasks?|reminders?|todos?)\b/i.test(prose) ||
-    /^(?:saved(?! \$)|added|recorded|logged|checked off|(?:cancel(?:l)?ed|removed|deleted|scheduled|completed|set) (?:your |the |a )?(?:task|reminder)|(?:open |pending |upcoming |your )?(?:tasks|reminders)(?: ?[:—-]| 1[.)]))(?:\b|$| )/i.test(prose) ||
-    (personal &&
-      /^(?:done|all set|you(?:'re| are) (?:all set|caught up)|cancel(?:l)?ed|completed|removed|deleted|marked|cleared|set|nothing (?:pending|scheduled|left)|\d+[.)] )\b/i.test(prose))
-  );
+// Chat history is never evidence of the current list. Distinguish changes,
+// list membership and inventory claims from an offer to help.
+function listClaim(reply: string, request: string) {
+  const prose = reply
+    .replace(/\bto[-‐‑ ]do(?=s?\b)/gi, "todo")
+    .replace(/\b(?:i (?:can't|couldn't|cannot) (?:tell|verify|confirm|check)|i'm not sure) (?:if|whether) [^.!?,;—]{1,80}(?=[.!?,;—]|$)/gi, "")
+    .replace(/\b(?:just|already|now|still|successfully|safely|currently) /gi, "")
+    .replace(/\b(it|that|reminder|task)'s /gi, "$1 is ")
+    .replace(/\bthey're /gi, "they are ")
+    .replace(/\b(?:i've|i have|we've|we have) /gi, "I ");
+  const change =
+    /\b(?:i|we) (?:saved(?! \$)|recorded|logged|checked off|marked (?:it|that|task)|cancell?ed|deleted|removed|rescheduled|cleared|set (?:up )?(?:your|the|a) reminder)\b/i.test(prose) ||
+    /^(?:saved(?! \$)|added|recorded|logged|checked off|(?:cancell?ed|removed|deleted|scheduled|completed|set) (?:your |the |a )?(?:task|reminder))\b/i.test(prose) ||
+    /\b(?:tasks?|reminders?) (?:#?\d+ )?(?:marked (?:as )?(?:done|complete)|completed?|done|saved|added|cancell?ed|deleted|rescheduled|removed)\b/i.test(prose) ||
+    /\b(?:tasks?|reminders?|that|it|they) (?:#?\d+ )?(?:is|are|was|were|has|have) (?:been )?(?:marked (?:as )?(?:done|complete)|completed?|done|saved|added|cancell?ed|deleted|rescheduled|removed)\b/i.test(prose) ||
+    /\b(?:reminder|task) [^.!?]{1,100} (?:is|was|has been) (?:cancell?ed|deleted|rescheduled|removed|saved)\b/i.test(prose) ||
+    /\breminders? (?:#?\d+ )?(?:(?:is|was|has been) )?(?:scheduled|set)\b/i.test(prose);
+  const membership =
+    /\b(?:is|are|was|were|both|back|added|saved|kept) (?:both |all |back )?(?:on|in|to) (?:your|the) (?:(?:task|todo|reminder) )?list\b/i.test(prose) ||
+    /\b(?:i|we) (?:put|wrote|placed|have|got) [^.!?]{1,100} (?:on|in) your (?:(?:task|todo) )?list\b/i.test(prose) ||
+    /\byour (?:tasks?|reminders?|(?:(?:task|todo|reminder) )?list) (?:includes?|contains?|has|shows?|is empty|is clear|are clear)\b/i.test(prose);
+  const inventory =
+    /\b(?:no|zero|you have|you've got|you got|you (?:don't|do not) have|i (?:don't|do not) see) (?:(?:any|no|\d+|one|two|three|open|pending|scheduled|active|upcoming|saved|other|more|remaining|recurring) )*(?:tasks?|reminders?|todos?)\b/i.test(prose) ||
+    /^(?:open |pending |upcoming |your )?(?:tasks|reminders)(?: ?[:—-]| 1[.)])/i.test(prose);
+  const shortReceipt =
+    /\b(?:tasks?|reminders?|to-?dos?|my list)\b/i.test(request) &&
+    /^(?:done|all set|you(?:'re| are) (?:all set|caught up)|cancell?ed|completed|removed|deleted|marked|cleared|set|nothing (?:pending|scheduled|left)|\d+[.)] )\b/i.test(prose);
+  return change || membership || inventory || shortReceipt;
 }
 
 export function unsupportedReceipt(reply: string, request: string) {
   const prose = plainReceipt(reply);
   return (
-    unsupportedListReceipt(reply, request) ||
+    listClaim(prose, request) ||
     /\b(?:i(?:'ve| have)?|we(?:'ve| have)?) (?:just |successfully )?(?:booked|sent|scheduled|submitted|paid|emailed|purchased|reserved|ordered|added|set a reminder)\b/i.test(
       prose,
     ) ||

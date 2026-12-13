@@ -552,3 +552,116 @@ it.each([
   expect(send).toHaveBeenCalledTimes(failure === "uncertain send" ? 1 : 0);
   expect(fs.existsSync(file("question.json"))).toBe(false);
 });
+
+function armedPractice() {
+  target({ askAfterCorrection: true, expectedSuffix: "0100" });
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const save = (name: string, details: object) =>
+    fs.writeFileSync(file(name + ".json"), JSON.stringify(details));
+  const now = Date.now();
+  save("claim", {
+    messageHash,
+    webhookHash: hash("signed-previous"),
+    at: now - 50000,
+  });
+  save("outcome", { messageHash, applied: true, at: now - 49000 });
+  save("question", {
+    messageHash,
+    providerId: "test-practice",
+    at: now - 48000,
+  });
+  save("practice-gate", {
+    messageHash,
+    owner: pairing(read()),
+    parent: "test-practice",
+    targetHash: hash(fs.readFileSync(file("target.json"), "utf8")),
+    start: now - 1000,
+    expires: now + 90000,
+  });
+  return event({
+    id: "reaction",
+    parentMessageId: "test-practice",
+    content: { type: "reaction", kind: "native", reaction: "like" },
+  });
+}
+
+it("accepts one signed native like on an explicitly armed offline question, with no chat response", async () => {
+  const { POST } = await import("@/app/api/photon/webhook/route");
+  const sim = await import("@/lib/autonomy/practice-submit");
+  const run = vi.spyOn(sim, "simulateOnce").mockResolvedValue(true);
+  const payload = armedPractice();
+  const invalid = signed(payload);
+  invalid.headers.delete("webhook-signature");
+  expect((await POST(invalid)).status).toBe(401);
+  expect(run).not.toHaveBeenCalled();
+  await Promise.all([POST(signed(payload)), POST(signed(payload))]);
+  await POST(
+    signed({
+      ...payload,
+      data: {
+        ...payload.data,
+        object: { ...payload.data.object, id: "second" },
+      },
+    }),
+  );
+  expect(run).toHaveBeenCalledExactlyOnceWith("0100");
+  expect(stored("practice-result.json")).toMatchObject({
+    count: 1,
+    messageHash: createHash("sha256").update("reaction").digest("hex"),
+  });
+  expect(read().messages).toEqual([]);
+});
+
+it.each([
+  "disarmed",
+  "wrong parent",
+  "typed",
+  "other owner",
+  "withdrawn",
+  "before activation",
+  "other correction",
+  "changed target",
+  "changed pairing",
+  "already claimed",
+  "invalid correction",
+  "no webhook",
+])("doesn't simulate another submission on %s", async (mode) => {
+  const sim = await import("@/lib/autonomy/practice-submit");
+  const run = vi.spyOn(sim, "simulateOnce").mockResolvedValue(true);
+  const payload = armedPractice();
+  const m = payload.data.object as Record<string, unknown>;
+  const patch = (name: string, fields: object) =>
+    fs.writeFileSync(
+      file(name),
+      JSON.stringify({ ...stored(name), ...fields }),
+    );
+  if (mode === "disarmed") fs.unlinkSync(file("practice-gate.json"));
+  if (mode === "wrong parent") m.parentMessageId = "different";
+  if (mode === "typed") m.content = { type: "text", text: "yes" };
+  if (mode === "other owner") m.sentBy = { id: "other", kind: "human" };
+  if (mode === "withdrawn")
+    m.content = {
+      type: "reaction",
+      kind: "native",
+      reaction: "like",
+      action: "remove",
+    };
+  if (mode === "before activation") m.createdAt = at(-1900);
+  if (mode === "other correction")
+    patch("outcome.json", { messageHash: "a".repeat(64) });
+  if (mode === "changed target")
+    patch("target.json", { expectedSuffix: "0101" });
+  if (mode === "changed pairing")
+    patch("practice-gate.json", { owner: "a".repeat(64) });
+  if (mode === "already claimed")
+    fs.writeFileSync(file("practice-claim.json"), "{}");
+  if (mode === "invalid correction") patch("outcome.json", { applied: false });
+  await consumeRehearsal(
+    payload,
+    apply,
+    mode === "no webhook" ? undefined : "verified-event",
+  );
+  expect(run).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+  expect(fs.existsSync(file("practice-result.json"))).toBe(false);
+});

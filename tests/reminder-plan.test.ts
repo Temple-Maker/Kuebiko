@@ -16,6 +16,57 @@ const once = (title: string, start: string) => ({
 const water = "I need to set a reminder to water my plants in like, 2 minutes";
 const first = once("water my plants", "in like, 2 minutes");
 const recurring = water + " - remind me every 2 minutes after that too please1";
+const stretchRequest =
+  "By the way, can you set a reminder for me to stretch every like 1 minute?";
+const stretch = { ...once("stretch", ""), repeat: "every like 1 minute" };
+
+it.each([
+  [stretchRequest, stretch],
+  ["btw, could you remind me to stretch every like 1 minute?", stretch],
+  ["Uh, remind me to stretch every like 1 minute.", stretch],
+  [
+    "Also wondering if you could remind me to stretch every like 1 minute?",
+    stretch,
+  ],
+  ["Hey Florence, please remind me to stretch every like 1 minute!", stretch],
+  [
+    "By the way, remind me to check Sam’s notes in like, 2 minutes.",
+    once("check Sam’s notes", "in like, 2 minutes"),
+  ],
+] as const)("accepts a conversational opening in “%s”", (text, plan) => {
+  expect(eligibleReminderTurn(text)).toBe(true);
+  expect(groundedReminder(text, plan)).toBe(true);
+});
+
+it.each([
+  [stretchRequest, { ...stretch, repeat: "every 1 minute" }],
+  [stretchRequest, once("stretch", "1 minute")],
+  ["Btw, remind me in 5 minutes to stretch then every like 1 minute.", stretch],
+  ["Uh, remind me to stretch every like 1 minute for 3 times.", stretch],
+  [
+    "By the way, remind me to check Sam’s notes in like, 2 minutes.",
+    once("check Sam's notes", "in like, 2 minutes"),
+  ],
+] as const)(
+  "still requires every literal timing and title span %#",
+  (text, plan) => {
+    expect(eligibleReminderTurn(text)).toBe(true);
+    expect(groundedReminder(text, plan)).toBe(false);
+  },
+);
+
+it.each([
+  "By the way, don’t remind me to stretch every like 1 minute.",
+  "Btw, can you remind me not to stretch every like 1 minute?",
+  "Also wondering if you could remind me to stretch every like 1 minute if I’m home.",
+  "Uh, if I’m still here, remind me to stretch every like 1 minute.",
+  "Also wondering if you could remind Alex to stretch every like 1 minute?",
+  "Hey Florence, please draft a text saying remind me to stretch every like 1 minute.",
+  "By the way, Alex said “remind me to stretch every like 1 minute.”",
+])("keeps the reminder tool unavailable for “%s”", (text) => {
+  expect(eligibleReminderTurn(text)).toBe(false);
+  expect(groundedReminder(text, stretch)).toBe(false);
+});
 
 it("asks the model for four literal pieces of a single current request", () => {
   expect(reminderTool).toMatchObject({

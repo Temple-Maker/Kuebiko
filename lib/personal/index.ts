@@ -7,6 +7,7 @@ import { handleMachineText } from "./machine";
 import { handleContactText } from "./contacts";
 import { handleCalendarText } from "./calendar";
 import { handleDirectMail } from "../autonomy/mail";
+import { reviewRecentEmail } from "../autonomy/draft-review";
 import { handleResearchText } from "./research";
 import { handleAvailabilityText } from "./availability";
 import { handleReservationText } from "./reservation";
@@ -21,6 +22,8 @@ export async function personal(text: string, ctx: Context) {
   if (!["photon", "web"].includes(ctx.by)) return;
   const offered = handleOfferText(text, ctx);
   if (offered !== undefined) return offered;
+  const draft = reviewRecentEmail(text, ctx);
+  if (draft !== undefined) return draft;
   const callback = handleCallbackUpdate(text, ctx);
   if (callback !== undefined) return callback;
   const place = handleLocationText(text, ctx);

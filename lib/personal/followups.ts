@@ -89,12 +89,12 @@ function claimed(dir: string, name: string) {
   return file?.isFile() && file.size === 0;
 }
 
-function accepted(db: DB, m: Message) {
+function accepted(db: DB, m: Message, replyTo?: string) {
   return (
     outbound(m) &&
     !!m.id &&
     photonId.test(m.providerId!) &&
-    !m.replyTo &&
+    m.replyTo === replyTo &&
     !m.notification &&
     !m.phoneOffer &&
     !m.privateKind &&
@@ -186,7 +186,7 @@ type CallbackMarker = {
   cancelled?: boolean;
 };
 
-function unresolvedCallback(db: Ledger, now: number) {
+function callbackAttempt(db: Ledger, now: number, forRecap?: Message) {
   const marker = get<CallbackMarker>(config.dataDir, "clinic-callback.json");
   const recorded = marker && Date.parse(iso.parse(marker.at));
   const preview = db.messages.findLast((m) => m.callbackOffer);
@@ -220,7 +220,11 @@ function unresolvedCallback(db: Ledger, now: number) {
   const matching = recorded !== undefined && recorded >= shown;
   if (matching && !manual) return;
   const job = current();
-  if (!job || job.meta.by !== "photon" || !unconfirmed(job.status)) return;
+  if (!job || job.meta.by !== "photon") return;
+  // Only a recap can read a successful report. Never reopen it for a nudge
+  // or attribute an earlier user update to a new success.
+  const success = !!forRecap && job.status.status === "succeeded";
+  if (!success && !unconfirmed(job.status)) return;
   const {
     dir,
     meta: { started },
@@ -261,6 +265,7 @@ function unresolvedCallback(db: Ledger, now: number) {
   const report = db.messages.find((m) => m.id === job.meta.id + "-" + at);
   if (
     !report ||
+    (forRecap && report !== forRecap) ||
     report.callbackOffer ||
     report.text !== detail ||
     !iso.safeParse(report.at).success ||
@@ -307,15 +312,27 @@ function unresolvedCallback(db: Ledger, now: number) {
   )
     return;
   const id = key("callback", offer.id);
-  const entry = db.nudges?.entries.find((e) => e.key === digest(id));
-  if (entry?.state === "dismissed" || entry?.dismissedAt !== undefined) return;
-  return { id, at: matching ? recorded : at, report, owner, entry };
+  if (success) return { id, at, report, owner };
+  const reminder = digest(id);
+  const entries = db.nudges?.entries.filter((e) => e.key === reminder) ?? [];
+  if (entries.length > 1) return;
+  return { id, at: matching ? recorded : at, report, owner, entry: entries[0] };
 }
+
+function unresolvedCallback(db: Ledger, now: number) {
+  const attempt = callbackAttempt(db, now);
+  const entry = attempt?.entry;
+  if (entry?.state === "dismissed" || entry?.dismissedAt !== undefined) return;
+  return attempt;
+}
+
+const callbackAcknowledgment =
+  "Thanks for the update. I’ll stop following up about that callback.";
 
 // Match a complete update, not a question, quote, conditional or reference
 // to another call. A bare "they" needs a reply to this exact conversation.
 function callbackUpdate(text: string, threaded: boolean) {
-  if (text.length > 300 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return false;
+  if (text.length > 300 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return;
   const phrase = text
     .trim()
     .toLowerCase()
@@ -327,19 +344,23 @@ function callbackUpdate(text: string, threaded: boolean) {
       "",
     )
     .replace(/,? (?:thanks|thank you)$/, "");
-  return (
+  if (
+    /^(?:i|we) (?:(?:don't|do not) need|no longer need) (?:a|the|my|our|that|this) call[ -]?back(?: any ?more)?$/.test(
+      phrase,
+    )
+  )
+    return "withdrawn";
+  if (
     /^(?:the|my) (?:office|clinic|doctor's office) (?:already |just |finally )?called (?:(?:me|us) )?back$/.test(
       phrase,
     ) ||
     /^(?:i|we) (?:already |just |finally )?(?:got|received) (?:a|the|my|our|that) call[ -]?back(?: from the (?:office|clinic))?$/.test(
       phrase,
     ) ||
-    /^(?:i|we) (?:(?:don't|do not) need|no longer need) (?:a|the|my|our|that|this) call[ -]?back(?: any ?more)?$/.test(
-      phrase,
-    ) ||
     (threaded &&
       /^they (?:already |just |finally )?called (?:me |us )?back$/.test(phrase))
-  );
+  )
+    return "called";
 }
 
 export function handleCallbackUpdate(
@@ -411,9 +432,72 @@ export function handleCallbackUpdate(
       ledger.dismissals.push(token);
       if (attempt.entry) attempt.entry.dismissedAt = now;
       else ledger.entries.push({ key: reminder, at: now, state: "dismissed" });
-      return "Thanks for the update. I’ll stop following up about that callback.";
+      return callbackAcknowledgment;
     }),
   );
+}
+
+// A dismissed reminder alone says nothing about a call. Reconstruct only
+// the signed update that closed this attempt and its accepted acknowledgment.
+export function callbackHistory(db: Ledger, report: Message, asked: number) {
+  const attempt = callbackAttempt(db, Date.now(), report);
+  if (attempt?.report !== report) return;
+  const entry = attempt.entry;
+  const closed = entry?.state === "dismissed" ? entry.at : entry?.dismissedAt;
+  const ledger = db.nudges;
+  if (!ledger || !closed || !Number.isSafeInteger(closed) || closed > asked)
+    return { update: undefined };
+  const after = db.messages.slice(db.messages.indexOf(report) + 1);
+  const replies = after.filter(
+    (m) => m.text === callbackAcknowledgment && m.replyTo,
+  );
+  if (replies.length !== 1) return;
+  const ack = replies[0];
+  const source = after
+    .slice(0, after.indexOf(ack))
+    .find((m) => m.id === ack.replyTo);
+  const sentAt = source?.photonOrigin?.sentAt;
+  if (
+    !source ||
+    !photonId.test(source.id) ||
+    source.privateKind ||
+    source.reactionTo ||
+    source.reactionSource ||
+    !sentAt ||
+    !iso.safeParse(sentAt).success ||
+    !iso.safeParse(source.at).success ||
+    !iso.safeParse(ack.at).success ||
+    !matchesInbound(db, source.text, {
+      by: "photon",
+      photonId: source.id,
+      sentAt,
+    }) ||
+    db.messages.some(
+      (m) =>
+        m.providerId === source.id || (m !== ack && m.replyTo === source.id),
+    ) ||
+    ack.callbackOffer ||
+    !accepted(db, ack, source.id)
+  )
+    return;
+  const token = digest(source.id);
+  const sent = Date.parse(sentAt);
+  if (
+    ledger.dismissals.filter((d) => d === token).length !== 1 ||
+    !(
+      Date.parse(report.at) < sent &&
+      sent <= Date.parse(source.at) &&
+      Date.parse(source.at) <= closed &&
+      closed - sent < 5 * minute &&
+      closed <= Date.parse(ack.at) &&
+      Date.parse(ack.at) <= asked
+    )
+  )
+    return;
+  // The dedicated acknowledgment is emitted only after checking the exact
+  // parent for short answers such as “They called me back.”
+  const update = callbackUpdate(source.text, true);
+  if (update) return { update, parent: ack.providerId };
 }
 
 // Older code-based approvals predate parent IDs. Short replies and tapbacks

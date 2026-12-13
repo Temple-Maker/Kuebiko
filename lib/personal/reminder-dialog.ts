@@ -1,3 +1,5 @@
+import { reminderOpening, reminderTime } from "./reminder-language";
+
 // A question and its answer are derived from the same request. Only the
 // missing detail may come from the reply. The caller verifies both messages
 // and computes the deadline using the timestamp that supplied the time.
@@ -130,19 +132,51 @@ function correctedDelay(body: string): Question | undefined {
 }
 
 function requestBody(raw: string) {
-  const text = clean(raw);
+  const text = clean(reminderOpening(raw));
   if (!text) return;
-  const request = text
-    .replace(/^(?:(?:hey|hi),? )?(?:florence,? )?/i, "")
-    .replace(
-      /^(?:please,? )?(?:(?:could|would|can|will) you |i(?:['’]d like| want| need) (?:you )?to )?(?:please,? )?/i,
-      "",
-    );
+  const request = text.replace(
+    /^i(?:['’]d like| want| need) (?:you )?to (?:please,? )?/i,
+    "",
+  );
   const match =
     /^(?:(?:remind|ping|nudge|notify|alert) me|give me a heads[ -]up|(?:set|give|create|send)(?: me)? an? reminder(?: for me)?) (.+)$/i.exec(
       request,
     );
   return match?.[1].trim();
+}
+
+// The cadence is complete, but the person hasn't named the activity.
+// Keep the full stop condition and accept only an activity as the reply.
+const calendarRepeat = new RegExp(
+  `^(?:daily|weekdays|(?:every|each) (?:day|weekday|${weekday})) at ${clock}$`,
+  "i",
+);
+const repeatStop = new RegExp(
+  ` (until (?:${day}(?: at ${clock})?|${clock})|(?:for )?(?:[1-9]\\d*|one|two|three|four|five|six|ten) times(?: total)?|for (?:[1-9]\\d*|an?|one|two|three|four|five|six|ten) (?:minutes?|hours?|days?|weeks?))$`,
+  "i",
+);
+function missingActivity(body: string): Question | undefined {
+  const time = reminderTime(body);
+  const stop = repeatStop.exec(time);
+  const repeat = stop ? time.slice(0, stop.index).replace(/,$/, "") : time;
+  const interval = /^(?:every|each) (.+)$/i.exec(repeat)?.[1];
+  if (
+    !calendarRepeat.test(repeat) &&
+    !/^hourly$/i.test(repeat) &&
+    !(
+      interval &&
+      (/^(?:minute|hour)$/i.test(interval) ||
+        (!/^(?:in|after) /i.test(interval) && delay.test(interval)))
+    )
+  )
+    return;
+  return {
+    question: `What should I remind you about ${time}?`,
+    finish(reply) {
+      const title = taskReply(reply);
+      if (title) return plan(title, "", repeat, stop?.[1]);
+    },
+  };
 }
 
 function pending(raw: string): Question | undefined {
@@ -154,10 +188,12 @@ function pending(raw: string): Question | undefined {
   const timing = body
     .replace(/^(?:to do|about) (?:that|this|it) /i, "")
     .replace(/ (?:to do|about) (?:that|this|it)$/i, "");
-  const start = singleTime(timing);
+  const repeated = missingActivity(timing);
+  if (repeated) return repeated;
+  const start = singleTime(reminderTime(timing));
   if (start) {
     return {
-      question: `What should I remind you about ${timing}?`,
+      question: `What should I remind you about ${reminderTime(timing)}?`,
       finish(reply) {
         const title = taskReply(reply);
         if (title) return plan(title, start);

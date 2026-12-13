@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { config } from "../config";
+import { callbackHistory } from "../personal/followups";
 import { matchesInbound, pairing } from "../personal/tasks";
 import { read, type DB, type Message } from "../store";
 import { current, type Context, type Progress } from "./state";
@@ -26,6 +27,21 @@ function normalize(text: string) {
 function question(text: string) {
   if (text.length > 500 || /[\r\n]/.test(text)) return;
   const q = normalize(text);
+  // Ask about a callback itself, separately from whether a form went through.
+  const callback = q.replace(
+    /\b(?:(?:the|my|our|this|that) )?(?:last )?call[ -]?back(?: request)?\b/,
+    "it",
+  );
+  if (
+    (callback !== q &&
+      /^(?:(?:any (?:news|updates?)|do you have (?:any news|an update|any updates)) (?:on|about) it|what happened (?:to|with) it|how did it go|what(?:'s| is) (?:the status of|the latest on|going on with) it|where (?:are we|do things stand) with it|it status)$/.test(
+        callback,
+      )) ||
+    /^(?:did the (?:office|clinic) (?:ever )?call (?:me|us) back|did (?:i|we) (?:ever )?get (?:a|the|that) call[ -]?back)$/.test(
+      q,
+    )
+  )
+    return { explicit: true, callback: true };
   const named = q.replace(
     /\b(?:(?:the|my|our|this|that|your) )?(?:last )?(?:(?:(?:web|online|appointment|contact|callback|clinic) )?form(?: submission)?|(?:appointment|callback) request|callback|submission|web task)\b/,
     "it",
@@ -369,7 +385,27 @@ export function webRecap(text: string, ctx: Context): string | undefined {
       return;
     // A direct reply to the report explicitly names it, even after another
     // topic. A reply to a recap must still belong to that same conversation.
-    const parent = ctx.parentMessageId;
+    const parent = ctx.parentMessageId ?? undefined;
+    if (intent.callback) {
+      if (!phone || input.reactionTo || input.reactionSource) return;
+      const history = callbackHistory(db, report, Date.parse(ctx.sentAt!));
+      if (
+        !history ||
+        (parent !== undefined &&
+          parent !== report.providerId &&
+          parent !== history.parent)
+      )
+        return;
+      if (!history.update) return outcome;
+      const reported =
+        history.update === "called"
+          ? "You told me the office called you back"
+          : "You told me you no longer needed the callback";
+      return (
+        reported +
+        ", so I stopped following up. I still have no receipt for the online request."
+      );
+    }
     if (parent !== undefined) {
       if (parent === report.providerId) return outcome;
       if (parent !== thread.at(-2)?.providerId) return;

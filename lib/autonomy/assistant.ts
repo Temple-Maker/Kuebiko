@@ -1,4 +1,5 @@
 import { documentRequest } from "../artifacts/compose";
+import { draftContext, repeatDraft } from "./draft-context";
 import { locationContext, isLocationText } from "../personal/location";
 import { profileContext } from "../personal/profile";
 import { previewReservation } from "../personal/reservation";
@@ -14,14 +15,17 @@ import {
   groundedReminder,
 } from "./reminder-plan";
 import { isWebStatusQuestion, webStatusFallback } from "./web-recap";
-import { handleTaskChange, handleTaskTool, handleScheduleTool } from "../personal/tasks";
+import {
+  handleTaskChange,
+  handleTaskTool,
+  handleScheduleTool,
+} from "../personal/tasks";
 import { researchForAgent } from "../personal/research";
 import { overBudget, planSearch } from "./search";
 import {
   mismatchedSlot,
   missingProvider,
   ReadAttempts,
-  unsupportedListReceipt,
   unsupportedReceipt,
 } from "./recovery";
 import {
@@ -156,19 +160,29 @@ function requestedCalendars(text: string, ctx: Context): string[] {
     .replace(/ +/g, " ")
     .toLowerCase();
   if (
-    !/\b(?:availability|available|appointments?|calendars?|cal\.com|openings?\b(?! hours)|slots?|free times?|fit me in|when can (?:i|we) see)\b/.test(request) ||
-    /\b(?:skip|except|exclude|never|without|not|don['’]t)\b(?! book(?:ing)?\b)/.test(request) ||
+    !/\b(?:availability|available|appointments?|calendars?|cal\.com|openings?\b(?! hours)|slots?|free times?|fit me in|when can (?:i|we) see)\b/.test(
+      request,
+    ) ||
+    /\b(?:skip|except|exclude|never|without|not|don['’]t)\b(?! book(?:ing)?\b)/.test(
+      request,
+    ) ||
     !currentCalendarRequest(text, ctx)
-  ) return [];
+  )
+    return [];
   const names = new Map<string, string>();
   try {
     const saved: unknown = JSON.parse(process.env.KUEBIKO_SCHEDULES || "{}");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return [];
     for (const [raw, path] of Object.entries(saved)) {
       const name = raw.trim().replace(/ +/g, " ");
-      if (!providerName.safeParse(name).success || typeof path !== "string") continue;
+      if (!providerName.safeParse(name).success || typeof path !== "string")
+        continue;
       const parts = path.split("/");
-      if (parts.length !== 2 || !parts.every((part) => calSlug.safeParse(part).success)) continue;
+      if (
+        parts.length !== 2 ||
+        !parts.every((part) => calSlug.safeParse(part).success)
+      )
+        continue;
       if (names.has(name.toLowerCase())) return [];
       names.set(name.toLowerCase(), name);
     }
@@ -208,14 +222,22 @@ function independentHours(
   if (
     !line.startsWith(prefix) ||
     !sources.length ||
-    sources.some((url) => !safeWebUrl(url) || /(^|\.)cal\.com$/i.test(new URL(url).hostname))
+    sources.some(
+      (url) =>
+        !safeWebUrl(url) || /(^|\.)cal\.com$/i.test(new URL(url).hostname),
+    )
   )
     return false;
   const fact = line.slice(prefix.length);
   if (
-    [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(fact)].length !== 1 ||
-    !/\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight)\b/i.test(fact) ||
-    /[;!?]|\b(?:appointments?|appts?|availab\w*|book\w*|calendars?|meetings?|openings?|providers?|reserv\w*|slots?|visits?)\b/i.test(fact) ||
+    [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(fact)]
+      .length !== 1 ||
+    !/\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight)\b/i.test(
+      fact,
+    ) ||
+    /[;!?]|\b(?:appointments?|appts?|availab\w*|book\w*|calendars?|meetings?|openings?|providers?|reserv\w*|slots?|visits?)\b/i.test(
+      fact,
+    ) ||
     unsupportedReceipt(fact, request) ||
     isLocationText(fact)
   )
@@ -223,15 +245,25 @@ function independentHours(
 
   // Require a distinct public subject named in both the question and lookup.
   const words = (s: string) =>
-    " " + s.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
-      .replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+    " " +
+    s
+      .normalize("NFKD")
+      .toLowerCase()
+      .replace(/\p{M}/gu, "")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim() +
+    " ";
   const publicText = words(query + " " + fact);
   if (providers.some((name) => publicText.includes(words(name)))) return false;
   const subject =
-    /^(?:the )?(.+?) (?:opens?|closes?|is|are|offers?|runs?|departs?|arrives?|starts?|ends?)\b/i.exec(fact)?.[1];
-  return !!subject &&
+    /^(?:the )?(.+?) (?:opens?|closes?|is|are|offers?|runs?|departs?|arrives?|starts?|ends?)\b/i.exec(
+      fact,
+    )?.[1];
+  return (
+    !!subject &&
     words(request).includes(words(subject)) &&
-    words(query).includes(words(subject));
+    words(query).includes(words(subject))
+  );
 }
 
 function history(text: string, ctx: Context): Turn[] {
@@ -368,6 +400,40 @@ export async function converse(text: string, ctx: Context): Promise<string> {
     return "I’ve reached today’s assistant limit. Saved tasks and existing decisions are still available.";
   const session = id("chat"),
     sites = savedSites();
+  // Keep a writing session separate from mail delivery. A correction or
+  // request to see the draft gets the writing exchange and no action tools.
+  const writing = draftContext(text, ctx);
+  if (writing) {
+    const copy = repeatDraft(writing.input);
+    if (copy) return copy;
+    try {
+      const draft = await think(writing.instruction, writing.input, []);
+      await metric(
+        "plan",
+        {
+          tool: "draft",
+          inputTokens: draft.usage.input_tokens,
+          outputTokens: draft.usage.output_tokens,
+        },
+        session,
+      );
+      const reply = draft.text.trim();
+      if (
+        !draft.call &&
+        reply &&
+        reply.length <= 1800 &&
+        !secret.test(reply) &&
+        !isLocationText(reply) &&
+        !/https?:|www\.|@|\b(?:i(?:['’]ve| have)? (?:sent|emailed|delivered|scheduled|saved)|(?:your |the )?(?:e-?mail|message) (?:was |has been )?(?:sent|delivered|scheduled))\b/i.test(
+          reply,
+        )
+      )
+        return reply;
+    } catch {
+      await metric("failure", { consulted: false }, session);
+    }
+    return "I couldn’t finish the draft just now. Nothing was sent.";
+  }
   const emailTurn = /@/.test(text) && /\b(?:e-?mail|send)\b/i.test(text);
   const reminderTurn =
     !emailTurn && ctx.by === "photon" && eligibleReminderTurn(text);
@@ -452,10 +518,14 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         if (isLocationText(prose))
           return "I couldn’t verify a public place without sharing a location. Which neighborhood should I check?";
         if (unsupportedReceipt(prose, text)) {
-          if (unsupportedListReceipt(prose, text))
-            return /\breminders?\b/i.test(prose + " " + text)
-              ? "I haven’t checked or changed your reminders."
-              : "I haven’t changed your task list. What would you like help with?";
+          if (/\breminders?\b/i.test(prose + " " + text))
+            return "I haven’t checked or changed your reminders.";
+          if (
+            /\b(?:tasks?|(?:the|your) list|to[- ]?do list|saved)\b/i.test(
+              prose + " " + text,
+            )
+          )
+            return "I haven’t changed your task list. What would you like help with?";
           return "I don’t have a verified result for that action yet.";
         }
         if (schedules.length && mismatchedSlot(prose, schedules)) {

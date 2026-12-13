@@ -1,4 +1,5 @@
 import { capability } from "./model";
+import { reminderOpening } from "../personal/reminder-language";
 
 export const reminderTool = capability(
   "schedule_reminder",
@@ -22,7 +23,10 @@ export function eligibleReminderTurn(text: string): boolean {
     /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]|https?:|www\./iu.test(text)
   )
     return false;
-  const message = text.trim().replaceAll("’", "'").replace(/ +/g, " ");
+  const message = reminderOpening(text.replace(/ +/g, " ")).replaceAll(
+    "’",
+    "'",
+  );
   if (
     /\b(?:no|not|never|unless|if|instead|except|or|dont|cannot|maybe|pretend)\b|n't\b/i.test(
       message,
@@ -42,10 +46,7 @@ export function eligibleReminderTurn(text: string): boolean {
 }
 
 function reminderBody(message: string, allowLeadingTime: boolean) {
-  const raw = message.replace(
-    /^(?:(?:hey|hi)\b,? *)?(?:florence\b[,!]?)? */i,
-    "",
-  );
+  const raw = reminderOpening(message);
   // A person may state the task before asking for the reminder. Keep that
   // clause in the evidence check so even a partial task cannot be dropped.
   const lead =
@@ -112,7 +113,9 @@ export function groundedReminder(
   const parts = [title, start, repeat, end]
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
-  let rest = text;
+  // The opening is not an activity. Search for quotes in the user's own
+  // remaining text without normalizing a single character in those spans.
+  let rest = reminderOpening(text);
   for (const part of parts) {
     if (
       part !== part.trim() ||

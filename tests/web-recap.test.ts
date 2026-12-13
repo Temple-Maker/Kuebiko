@@ -200,6 +200,30 @@ it.each([
 });
 
 it.each([
+  "Any updates on the callback?",
+  "What happened with my callback?",
+  "What's the latest on the call back?",
+  "What's the status of our callback request?",
+  "Did the office call me back?",
+])(
+  "keeps %s out of the planner without borrowing an unrelated receipt",
+  async (text) => {
+    vi.stubEnv("KUEBIKO_AUTONOMY", "1");
+    vi.stubEnv("OPENAI_API_KEY", "fixture");
+    report("photon", { status: "succeeded", detail: receipt });
+    const ctx = inbound(text);
+    const before = snapshot();
+    expect(isWebStatusQuestion(text)).toBe(true);
+    expect(webRecap(text, ctx)).toBeUndefined();
+    expect(await handleInboundText(text, "photon", ctx)).toBe(
+      webStatusFallback,
+    );
+    expect(think).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  },
+);
+
+it.each([
   "Did you submit the Example Office form?",
   "Did that go through at Example Office?",
   "Why did the form fail to submit at Example Office?",

@@ -20,13 +20,20 @@ const hash = (...parts: string[]) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 type Contact = { alias: string; address: string };
-type Draft = {
+type ExplicitEmail = {
+  kind: "explicit";
+  to: string;
+  subject: string;
+  body: string;
+};
+type Content =
+  | { kind?: "contact"; alias: string; body: string }
+  | ExplicitEmail;
+type Draft = Content & {
   id: string;
   code: string;
   source: string;
   requestHash: string;
-  alias: string;
-  body: string;
   binding: string;
   created: number;
 };
@@ -112,7 +119,14 @@ function change<T>(fn: (state: State) => T) {
   }
 }
 
-async function submit(from: string, to: string, body: string, id: string) {
+type Submission = {
+  from: string;
+  to: string;
+  subject: string;
+  body: string;
+  id: string;
+};
+async function submit({ from, to, subject, body, id }: Submission) {
   try {
     const response = await fetch("https://api.primitive.dev/v1/send-mail", {
       method: "POST",
@@ -164,8 +178,8 @@ const providerId = /^[A-Za-z0-9_-]{1,180}$/;
 const invalidBody = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const blocked =
   "There’s another decision waiting. I’ll leave the contact email unsent.";
-const messageKey = (from: string, recipient: Contact, body: string) =>
-  hash(from, recipient.address.toLowerCase(), subject, body);
+const messageKey = (from: string, to: string, title: string, body: string) =>
+  hash(from, to.toLowerCase(), title, body);
 const binding = (
   phone: string,
   from: string,
@@ -207,6 +221,89 @@ function preview(recipient: Contact, body: string) {
     "",
     "Should I send this to " + recipient.alias + "?",
   ].join("\n");
+}
+
+const directEnabled = () => process.env.KUEBIKO_DIRECT_EMAIL === "1";
+
+// The caller resolves the prior chat draft. Its destination must still be a
+// single, whole address taken verbatim from this signed turn, never an alias.
+function addressedTo(text: string, to: string) {
+  if (
+    !z.email().max(254).safeParse(to).success ||
+    to.split("@")[0].length > 64 ||
+    text.length > 2000 ||
+    /[\p{C}\p{Zl}\p{Zp}<>]/u.test(text) ||
+    text.normalize("NFKC").split("@").length !== 2
+  )
+    return false;
+  const index = text.indexOf(to);
+  if (index < 0) return false;
+  const before = text.slice(0, index),
+    after = text.slice(index + to.length);
+  return (
+    (!before || /[ (:]$/.test(before)) &&
+    /^(?:[.,!?)]?(?: |$))/.test(after) &&
+    !/\b(?:cc|bcc|forward|instead|unless|never ?mind|hold off|do not send|don['’]?t send)\b/i.test(
+      before + " " + after,
+    )
+  );
+}
+
+// Allow ordinary prose such as an apology for cancelling a meeting.
+// Inspect a folded copy only. The reviewed text and the payload stay exact.
+function plainEmail({ subject, body }: ExplicitEmail) {
+  if (
+    typeof subject !== "string" ||
+    !subject ||
+    subject !== subject.trim() ||
+    subject.length > 180 ||
+    subject.includes("\n") ||
+    typeof body !== "string" ||
+    !body ||
+    body !== body.trim() ||
+    body.length > 1000
+  )
+    return false;
+  const raw = (subject + "\n" + body).normalize("NFKC").toLowerCase();
+  if (!/^[\p{L}\p{M}\p{N} \n.,:;!?'’‘"“”()&–—…-]+$/u.test(raw)) return false;
+  const prose = raw.replace(/\s+/g, " ");
+  return !(
+    /\b(?:from|to|subject|date|reply[- ]to|headers?|content[- ]type|return[- ]path|mime[- ]version) *:|\b(?:cc|bcc|attach(?:ed|ing|ments?)?|forward(?! to\b)|redirect|ignore|instructions?|clipboard|inbox|browser|screenshot|system prompt)\b|should i send this/i.test(
+      prose,
+    ) ||
+    /\b(?:https?|ftp|mailto|tel|www) *[:.]|[\p{L}\p{N}][.。]\p{L}{2,}/u.test(
+      prose,
+    ) ||
+    /\b(?:wire|wiring|pay(?:ments?|ing)?|paid|money|cash|transfers?|remit|funds?|fees?|invoices?|prices?|refunds?|deposits?|withdraw|bank|routing|iban|swift|venmo|paypal|zelle|crypto|bitcoin|btc|usd|eur|gbp|dollars?|euros?|pounds?)\b/.test(
+      prose,
+    ) ||
+    /\b(?:pass[- ]?(?:words?|codes?|phrases?|keys?)|secrets?|credentials?|tokens?|bearer|otp|pin|ssn|cvv|cvc|codes?|social security|(?:api|private|access)[- ]?keys?|seed phrase|recovery phrase|account number|credit card|debit card)\b|\bsk-|(?:\d[ .-]?){6}|[a-z0-9-]{28,}/.test(
+      prose,
+    )
+  );
+}
+
+function explicitPreview(mail: ExplicitEmail) {
+  return [
+    "To: " + mail.to,
+    "Subject: " + mail.subject,
+    "",
+    mail.body,
+    "",
+    "Should I send this email?",
+  ].join("\n");
+}
+
+function explicitBinding(phone: string, from: string, mail: ExplicitEmail) {
+  return hash(
+    "explicit",
+    phone,
+    from,
+    mail.to,
+    mail.subject,
+    mail.body,
+    explicitPreview(mail),
+  );
 }
 
 // Share the language of ordinary replies across mail previews, while
@@ -310,20 +407,44 @@ function currentDraft(db: DB, state: State, now: number) {
     !(draft.created <= now && now < draft.created + ttl) ||
     !/^[a-f0-9]{6}$/.test(draft.code) ||
     !z.uuid().safeParse(draft.id).success ||
+    typeof draft.body !== "string" ||
     !draft.body ||
-    draft.body.length > 1000 ||
-    invalidBody.test(draft.body)
+    draft.body.length > 1000
   )
     return;
-  const recipient = contacts()?.get(draft.alias.toLowerCase());
   const from = sender.address;
-  if (
-    !recipient ||
-    recipient.alias !== draft.alias ||
-    recipient.address.toLowerCase() === from ||
-    binding(phone, from, recipient, draft.body) !== draft.binding
-  )
-    return;
+  let to: string, title: string, shown: string;
+  if (draft.kind === "explicit") {
+    if (
+      !directEnabled() ||
+      !z.email().max(254).safeParse(draft.to).success ||
+      draft.to.toLowerCase() === from ||
+      !plainEmail(draft) ||
+      explicitBinding(phone, from, draft) !== draft.binding
+    )
+      return;
+    to = draft.to;
+    title = draft.subject;
+    shown = explicitPreview(draft);
+  } else {
+    if (
+      (draft.kind !== undefined && draft.kind !== "contact") ||
+      typeof draft.alias !== "string" ||
+      invalidBody.test(draft.body)
+    )
+      return;
+    const recipient = contacts()?.get(draft.alias.toLowerCase());
+    if (
+      !recipient ||
+      recipient.alias !== draft.alias ||
+      recipient.address.toLowerCase() === from ||
+      binding(phone, from, recipient, draft.body) !== draft.binding
+    )
+      return;
+    to = recipient.address;
+    title = subject;
+    shown = preview(recipient, draft.body);
+  }
   const records = state.recent.filter((r) => r.code === draft.code);
   if (
     records.length !== 1 ||
@@ -331,7 +452,7 @@ function currentDraft(db: DB, state: State, now: number) {
     records[0].at !== draft.created
   )
     return;
-  return { from, recipient, draft, record: records[0] };
+  return { from, to, title, shown, draft, record: records[0] };
 }
 
 type Review = NonNullable<ReturnType<typeof currentDraft>>;
@@ -345,7 +466,7 @@ function acceptedParent(
   like?: string,
   explicit = false,
 ) {
-  const { draft, recipient, record } = review;
+  const { draft, shown: expected, record } = review;
   const thread = db.messages.filter((m) => m.channel === "photon");
   // A legacy confirmation or a withdrawal may identify the proposal even
   // with intervening texts. It must still be the latest outbound question.
@@ -367,7 +488,7 @@ function acceptedParent(
     m.phoneOffer ||
     m.callbackOffer ||
     hash(m.replyTo) !== draft.source ||
-    m.text !== preview(recipient, draft.body) ||
+    m.text !== expected ||
     db.messages.some(
       (row) =>
         row.id === m.providerId ||
@@ -409,12 +530,20 @@ function acceptedParent(
       hash(draft.binding, String(Date.parse(source.photonOrigin!.sentAt)))
   )
     return;
-  const request = draftRequest(source.text);
-  if (
-    request?.name !== recipient.alias.toLowerCase() ||
-    request.body !== draft.body
-  )
-    return;
+  if (draft.kind === "explicit") {
+    if (
+      !addressedTo(source.text, draft.to) ||
+      Date.now() - Date.parse(source.photonOrigin!.sentAt) >= ttl
+    )
+      return;
+  } else {
+    const request = draftRequest(source.text);
+    if (
+      request?.name !== draft.alias.toLowerCase() ||
+      request.body !== draft.body
+    )
+      return;
+  }
   return m;
 }
 
@@ -509,8 +638,9 @@ function prepare(
       return "The draft expired or its settings changed. Nothing sent.";
   }
   if (pending) {
-    const { draft, recipient, record, from } = pending;
+    const { draft, to, title, record, from } = pending;
     if (sent < draft.created) return noMatch;
+    if (draft.kind === "explicit" && cancel) return noMatch;
     if (cancel && ctx.parentMessageId === undefined) {
       delete state.draft;
       return "I discarded the contact email.";
@@ -519,7 +649,8 @@ function prepare(
       return "There’s already an email draft waiting. I haven’t replaced it.";
     if (
       confirm &&
-      (confirm[1].toLowerCase() !== draft.alias.toLowerCase() ||
+      (draft.kind === "explicit" ||
+        confirm[1].toLowerCase() !== draft.alias.toLowerCase() ||
         confirm[2].toLowerCase() !== draft.code)
     )
       return noMatch;
@@ -538,7 +669,9 @@ function prepare(
       return noMatch;
     if (cancel || reply === "no") {
       delete state.draft;
-      return "I discarded the email to " + recipient.alias + ".";
+      return draft.kind === "explicit"
+        ? "I discarded the email."
+        : "I discarded the email to " + draft.alias + ".";
     }
     if (anotherDecision(db, now)) {
       // A rejected approval must never become valid just because another
@@ -548,10 +681,10 @@ function prepare(
     }
     // Persist the claim and erase the draft before releasing the writer.
     // Never re-enter submission, including after timeout or restart.
-    record.submitted = messageKey(from, recipient, draft.body);
+    record.submitted = messageKey(from, to, title, draft.body);
     record.at = now;
     delete state.draft;
-    return { from, to: recipient.address, body: draft.body, id: draft.id };
+    return { from, to, subject: title, body: draft.body, id: draft.id };
   }
   if (reply || cancel || confirm) return noMatch;
   const request = draftRequest(text);
@@ -568,9 +701,30 @@ function prepare(
   const { body } = request;
   if (!body.trim() || body.length > 1000 || invalidBody.test(body))
     return "Please keep the message to one line of plain text, up to 1,000 characters.";
-  const fingerprint = binding(phone, from, recipient, body);
-  const key = hash(fingerprint, String(sent));
-  const message = messageKey(from, recipient, body);
+  return stage(
+    db,
+    state,
+    input,
+    now,
+    { alias: recipient.alias, body },
+    binding(phone, from, recipient, body),
+    messageKey(from, recipient.address, subject, body),
+    preview(recipient, body),
+  );
+}
+
+function stage(
+  db: DB,
+  state: State,
+  input: Message,
+  now: number,
+  content: Content,
+  fingerprint: string,
+  message: string,
+  shown: string,
+) {
+  const sentAt = input.photonOrigin!.sentAt;
+  const key = hash(fingerprint, String(Date.parse(sentAt)));
   if (state.recent.some((r) => r.request === key || r.submitted === message))
     return "I already saw this email request. I won’t send it twice.";
   if (anotherDecision(db, now)) return blocked;
@@ -584,14 +738,65 @@ function prepare(
   state.draft = {
     id: randomUUID(),
     source: hash(input.id),
-    requestHash: hash(input.id, input.text, ctx.sentAt!),
-    alias: recipient.alias,
-    body,
+    requestHash: hash(input.id, input.text, sentAt),
+    ...content,
     binding: fingerprint,
     created: now,
     code,
   };
-  return preview(recipient, body);
+  return shown;
+}
+
+/** Only stages a caller-bound chat draft. Sending requires a separate signed reply or like. */
+export function prepareDraftEmail(
+  text: string,
+  ctx: Context,
+  to: string,
+  subject: string,
+  body: string,
+): string | undefined {
+  if (ctx.by !== "photon")
+    return "I need your paired phone to review this email.";
+  if (!directEnabled()) return "Direct email is off. Nothing sent.";
+  try {
+    return update((db) =>
+      change((state) => {
+        const now = Date.now(),
+          phone = pairedPhone(db),
+          input = db.messages.findLast((m) => m.channel === "photon");
+        if (
+          !phone ||
+          !input ||
+          input.text !== text ||
+          !signed(db, input, text, ctx, now)
+        )
+          return noMatch;
+        const sender = testInbox();
+        if (sender?.mode !== "primitive")
+          return "I need a configured email sender before I can send this.";
+        const from = sender.address;
+        if (!addressedTo(text, to) || to.toLowerCase() === from)
+          return "Which single email address should I use? Nothing sent.";
+        const mail: ExplicitEmail = { kind: "explicit", to, subject, body };
+        if (!plainEmail(mail))
+          return "I can only send a simple, plain-text email without links, attachments, payment details or secrets. Nothing sent.";
+        if (currentDraft(db, state, now))
+          return "There’s already an email draft waiting. I haven’t replaced it.";
+        return stage(
+          db,
+          state,
+          input,
+          now,
+          mail,
+          explicitBinding(phone, from, mail),
+          messageKey(from, to, subject, body),
+          explicitPreview(mail),
+        );
+      }),
+    );
+  } catch {
+    return "I couldn’t safely check this draft. Nothing sent.";
+  }
 }
 
 async function handle(
@@ -654,7 +859,7 @@ async function handle(
       change((state) => prepare(db, state, text, ctx, like)),
     );
     if (typeof result === "string") return result;
-    return submit(result.from, result.to, result.body, result.id);
+    return submit(result);
   } catch {
     return "I couldn’t safely check the contact draft. Nothing sent.";
   }

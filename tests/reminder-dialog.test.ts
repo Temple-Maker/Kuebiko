@@ -17,6 +17,39 @@ const corrected =
   "Remind me in 2 minutes to stretch. Actually, make that 12 minutes.";
 const resolve = (text: string, answer: string) =>
   reminderAnswer(text, reminderQuestion(text)!, answer);
+
+it.each([
+  ["By the way, remind me every minute", "every minute", ""],
+  [
+    "Also wondering if you could remind me every like 1 minute for 3 times?",
+    "every 1 minute",
+    "for 3 times",
+  ],
+  [
+    "Uh, please set a reminder for me every weekday at 9 am until Friday.",
+    "every weekday at 9 am",
+    "until Friday",
+  ],
+])("asks only for the activity in %s", (text, repeat, end) => {
+  expect(reminderQuestion(text)).toBe(
+    `What should I remind you about ${[repeat, end].filter(Boolean).join(" ")}?`,
+  );
+  expect(resolve(text, "To stretch.")).toEqual({
+    title: "stretch",
+    start: "",
+    repeat,
+    end,
+  });
+  for (const reply of [
+    "In 20 minutes",
+    "Stretch every day",
+    "Cancel it",
+    "yes",
+    "Send an email",
+    "If I feel like it",
+  ])
+    expect(resolve(text, reply)).toBeUndefined();
+});
 const once = (title: string, start: string) => ({
   title,
   start,

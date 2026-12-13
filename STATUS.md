@@ -121,3 +121,9 @@ The paired conversation showed read receipts. In a separate rehearsal, a previou
 ## 14:59 · One-use correction check
 
 An opt-in simulation can now ask the parent a practice question when a fresh signed reply clears the missing-phone error on a disconnected copy. A question is never an approval. Replaying the message cannot repeat the check or the notification. A separate live verification is pending.
+
+## 15:06 · Writing and revising in one conversation
+
+A parent can give the topic, add names in replies to the original message, then return to ordinary texts to review the same draft. A live model with fictional names reached the addressed preview. Synthetic transports verified approval by short reply or reaction and blocked duplicates and stale replies. No external email was sent. The provider may restrict recipients.
+
+A live, signed reply cleared the missing-number rule on an offline copy and automatically triggered one delivered practice question. No real form was submitted. An additional opt-in check can simulate a single submission in local memory. No external action is available from that question.

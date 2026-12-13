@@ -5,6 +5,7 @@ import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { consentQuestion, type CallbackOffer } from "@/lib/autonomy/consent";
 import { root, save, type Progress } from "@/lib/autonomy/state";
+import { webRecap } from "@/lib/autonomy/web-recap";
 import { config } from "@/lib/config";
 import { handleMailText } from "@/lib/mailbox";
 import { changeMailbox, mailbox } from "@/lib/mailbox/state";
@@ -14,7 +15,7 @@ import {
   handleCallbackUpdate,
   proactiveCandidates as candidates,
 } from "@/lib/personal/followups";
-import { dispatchDueNudges } from "@/lib/personal/proactive";
+import { dispatchDueNudges, handleNudgeText } from "@/lib/personal/proactive";
 import { handleTaskText, pairing } from "@/lib/personal/tasks";
 import { read, update, type Message } from "@/lib/store";
 
@@ -846,6 +847,170 @@ it("accepts a reply to the exact delivered check without erasing its delivery", 
       ],
     },
   });
+});
+
+function acknowledgedCallback(text: string) {
+  const job = approvedCallback("text", "uncertain");
+  vi.setSystemTime(now + hour);
+  const ctx = inbound(text);
+  const ack = handleCallbackUpdate(text, ctx);
+  expect(ack).toMatch(/callback|follow[ -]?up/i);
+  outbound(ack!, { replyTo: ctx.photonId });
+  vi.setSystemTime(now + 2 * hour);
+  return job;
+}
+
+function recall(text = "Any updates on the callback?") {
+  const ctx = inbound(text);
+  const before = read();
+  const answer = webRecap(text, ctx);
+  expect(read()).toEqual(before);
+  return answer ?? "";
+}
+
+it("preserves a verified site receipt without opening a callback follow-up", () => {
+  const { dir, status } = approvedCallback();
+  const detail =
+    "Appointment request received. No appointment time has been confirmed.";
+  save(dir, "status.json", { ...status, status: "succeeded", detail });
+  update((db) => {
+    db.messages.at(-1)!.text = detail;
+  });
+  vi.setSystemTime(now + hour);
+  const text = "The office called me back.";
+  expect(handleCallbackUpdate(text, inbound(text))).toBeUndefined();
+  expect(recall()).toBe(detail);
+  expect(candidates()).toEqual([]);
+});
+
+it.each([
+  [
+    "The office called me back.",
+    "Any updates on the callback?",
+    /called.*back/i,
+  ],
+  [
+    "I don’t need the callback anymore.",
+    "What happened with my callback?",
+    /no longer needed/i,
+  ],
+] as const)(
+  "attributes “%s” only to the owner, without changing the site result",
+  (text, question, fact) => {
+    const { dir, status } = acknowledgedCallback(text);
+    const summary = recall(question);
+    expect(summary).toMatch(/you told me/i);
+    expect(summary).toMatch(fact);
+    expect(summary).not.toMatch(
+      /(?:site|office) confirmed|submission confirmed|request received/i,
+    );
+    const form = recall("Did the form go through?");
+    expect(form).toMatch(/no receipt|couldn.t verify/i);
+    expect(form).not.toMatch(/you told me|called.*back|no longer needed/i);
+    expect(fs.readFileSync(path.join(dir, "status.json"), "utf8")).toBe(
+      JSON.stringify(status),
+    );
+  },
+);
+
+it.each([
+  "missing update",
+  "changed update",
+  "other sender",
+  "missing acknowledgment",
+  "changed acknowledgment",
+  "wrong reply",
+  "no provider",
+  "changed pairing",
+])("omits the owner update after %s", (reason) => {
+  acknowledgedCallback("The office called me back.");
+  update((db) => {
+    const msg = db.messages.at(-2)!;
+    const ack = db.messages.at(-1)!;
+    if (reason === "missing update") db.messages.splice(-2, 1);
+    if (reason === "changed update")
+      msg.text = "The office hasn't called me back.";
+    if (reason === "other sender") msg.photonOrigin!.personId = "other";
+    if (reason === "missing acknowledgment") db.messages.pop();
+    if (reason === "changed acknowledgment")
+      ack.text = "Thanks for the message.";
+    if (reason === "wrong reply") ack.replyTo = randomUUID();
+    if (reason === "no provider") delete ack.providerId;
+    if (reason === "changed pairing") db.photonSpace!.personId = "other";
+  });
+  expect(recall()).not.toMatch(/you told me/i);
+});
+
+it("never describes a generic dismissal as an update from the office", () => {
+  approvedCallback();
+  vi.setSystemTime(now + 4 * hour);
+  const text = "Dismiss that follow-up.";
+  const ctx = inbound(text);
+  const ack = handleNudgeText(text, ctx);
+  expect(ack).toMatch(/dismissed/i);
+  outbound(ack!, { replyTo: ctx.photonId });
+  expect(candidates()).toEqual([]);
+  vi.setSystemTime(now + 5 * hour);
+  expect(recall()).not.toMatch(/you told me/i);
+});
+
+it("recalls only a fresh question tied to this acknowledgment or its original report", () => {
+  acknowledgedCallback("The office called me back.");
+  const { messages } = read();
+  const ask = (parentMessageId: string | undefined) => {
+    const text = "Did the office call me back?";
+    return webRecap(text, { ...inbound(text), parentMessageId });
+  };
+  expect(ask(messages.at(-1)?.providerId)).toMatch(/you told me/i);
+  expect(ask(messages.at(-3)?.providerId)).toMatch(/you told me/i);
+  expect(ask("unrelated")).toBeUndefined();
+  const text = "What's the status of my callback?";
+  const stale = inbound(text);
+  vi.setSystemTime(Date.now() + 5 * minute);
+  expect(webRecap(text, stale)).toBeUndefined();
+  vi.setSystemTime(now + 48 * hour);
+  expect(ask(undefined)).toBeUndefined();
+});
+
+it("keeps a signed callback update distinct from a missing or duplicated dismissal", () => {
+  acknowledgedCallback("The office called me back.");
+  const ledger = read() as ReturnType<typeof read> & {
+    nudges: { dismissals: string[] };
+  };
+  const [token] = ledger.nudges.dismissals;
+  for (const dismissals of [[], [digest("other")], [token, token]]) {
+    update((db) =>
+      Object.assign(db, { nudges: { ...ledger.nudges, dismissals } }),
+    );
+    expect(recall()).not.toMatch(/you told me/i);
+  }
+});
+
+it("remembers a reply to the delivered follow-up after a topic change without scheduling again", async () => {
+  approvedCallback("poll");
+  vi.setSystemTime(now + 4 * hour);
+  const parentMessageId = randomUUID();
+  await dispatchDueNudges(async (text, id) => {
+    outbound(text, { id, providerId: parentMessageId });
+    return true;
+  });
+  vi.setSystemTime(now + 5 * hour);
+  const text = "They called me back.";
+  const ctx = { ...inbound(text), parentMessageId };
+  const ack = handleCallbackUpdate(text, ctx);
+  expect(ack).toBeDefined();
+  outbound(ack!, { replyTo: ctx.photonId });
+  const aside = inbound("Show me my reminders.");
+  outbound("No pending reminders.", { replyTo: aside.photonId });
+  vi.setSystemTime(now + 7 * hour);
+  expect(recall("What happened?")).toBe("");
+  expect(recall("What's the latest on my callback?")).toMatch(
+    /you told me.*called you back/i,
+  );
+  expect(candidates()).toEqual([]);
+  const send = vi.fn(async () => true);
+  expect(await dispatchDueNudges(send)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
 });
 
 async function draft() {

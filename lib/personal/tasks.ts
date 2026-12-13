@@ -1,4 +1,5 @@
 import { requestedList } from "./reminder-list";
+import { reminderOpening, reminderTime } from "./reminder-language";
 import {
   reminderAnswer,
   reminderQuestion,
@@ -118,10 +119,11 @@ export async function handleTaskText(
   const command = text.trim().replace(/^please +/i, "");
   // Parse all timing constraints together before accepting an initial delay.
   // Unresolved requests can use the agent's structured scheduling tool.
-  const parts = scheduleParts(text);
+  const request = reminderOpening(text);
+  const parts = scheduleParts(request);
   if (parts) return runTaskCommand("", context, text, parts);
   if (
-    recurringReminder(text) ||
+    recurringReminder(request) ||
     (timedReminder.test(command) &&
       unsafeRequest.test(command.replaceAll("’", "'")))
   )
@@ -129,7 +131,9 @@ export async function handleTaskText(
   // Preserve the user's exact title in a direct command. For ordinary
   // phrasing, normalize one reminder request and verify the original text.
   if (!timedReminder.test(command)) {
-    const normalized = intent(text);
+    const normalized = intent(
+      reminderRequest.test(phrasing(request) ?? "") ? request : text,
+    );
     if (
       normalized &&
       (timedReminder.test(normalized) || normalized === "My reminders")
@@ -154,14 +158,22 @@ export function handleTaskChange(text: string, context: Context) {
 }
 
 // An exception can occur on either side of the atomic rename. Check the
-// committed record once in both cases. Never repeat the write to find out.
+// committed record in both cases. Only a transient read can be repeated.
 function taskReceipt(
   { number, item, owner }: TaskWrite,
   context: Context,
   original: string,
 ) {
   try {
-    const db: Ledger = read();
+    let db: Ledger;
+    try {
+      db = read();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EINTR" && code !== "EAGAIN" && code !== "EBUSY")
+        return unverifiedTask;
+      db = read();
+    }
     const phone = context.by === "photon";
     if (
       phone &&
@@ -893,6 +905,7 @@ function reminderTurn(text: string, ctx: Context) {
       const original = request.text.toLowerCase();
       const date = /^(today|tomorrow) at /i.exec(plan.start)?.[1].toLowerCase();
       const anchor =
+        reply.text.startsWith("What should I remind you about ") ||
         original.includes(plan.start.toLowerCase()) ||
         (date && original.includes(date))
           ? Date.parse(request.photonOrigin!.sentAt)
@@ -948,11 +961,9 @@ type ScheduleParts = {
 // Dates use the paired sender's clock. A relative interval is elapsed time,
 // whereas a calendar recurrence follows the Pacific wall clock through DST.
 function durationMs(raw: string) {
-  const value = raw
-    .trim()
+  const value = reminderTime(raw)
     .toLowerCase()
-    .replace(/^(?:in|for|after|every|each) +/, "")
-    .replace(/^(?:like,?|about|around|roughly) +/, "");
+    .replace(/^(?:in|for|after|every|each) +/, "");
   if (/^(?:half an|a half|half) hour$/.test(value)) return 30 * 60_000;
   if (value === "hourly") return 3_600_000;
   const amount =
@@ -1011,8 +1022,8 @@ function computeSchedule(
   parts: ScheduleParts,
   anchor: number,
 ): Pick<Reminder, "due" | "repeat"> | undefined {
-  const start = parts.start.trim();
-  const repeat = parts.repeat.trim();
+  const start = reminderTime(parts.start);
+  const repeat = reminderTime(parts.repeat);
   const delay = durationMs(start);
   const calendar = delay ? undefined : calendarSchedule(start, repeat, anchor);
   const interval =
@@ -1037,7 +1048,7 @@ function computeSchedule(
     label: calendar?.label ?? repeat.toLowerCase(),
   };
   if (parts.end) {
-    const end = parts.end.trim().toLowerCase();
+    const end = reminderTime(parts.end).toLowerCase();
     const count =
       /^(?:for )?(?:the next |a total of )?(\d+|[a-z]+) (?:times?|occurrences?|reminders?)(?: total)?$/.exec(
         end,
@@ -1076,7 +1087,7 @@ const endPattern =
 // Fast path for explicit schedules, in either word order. A richer request
 // is left for the planner to separate into grounded spans of the same message.
 function scheduleParts(raw: string): ScheduleParts | undefined {
-  const request = raw.replace(/^(?:(?:hey|hi),? +)?florence[,!]? +/i, "");
+  const request = reminderOpening(raw);
   const text = phrasing(request);
   if (!text || unsafeRequest.test(text)) return;
   const prefix = reminderRequest.exec(text);
@@ -1148,7 +1159,7 @@ export async function handleScheduleTool(
   proposal: Record<string, string>,
 ): Promise<string | undefined> {
   const parts = proposalSchema.safeParse(proposal).data;
-  const text = phrasing(originalText);
+  const text = phrasing(reminderOpening(originalText));
   if (!parts || !text || context.by !== "photon" || unsafeRequest.test(text))
     return;
   const ambiguity = clarifySchedule(originalText, parts.title);

@@ -356,6 +356,64 @@ it("does not treat a model claim as a booking receipt", async () => {
   expect(requestWeb).not.toHaveBeenCalled();
 });
 
+it.each([
+  "Got it — sort the mail and pack a lunch are on your list.",
+  "Sort the mail and pack a lunch are still on your list.",
+  "Done! I put both on your to-do list.",
+  "It’s now on your **task list**.",
+  "They’re on the list.",
+  "I’ve saved those tasks.",
+  "Saved!",
+  "Added task 1. Sort the mail.",
+  "Task #1 marked as done.",
+  "Your list includes both.",
+  "Open tasks\n1. Sort the mail\n2. Pack a lunch",
+  "You have no open tasks.",
+  "I canceled your watering plants reminder.",
+  "The second reminder was the call the garage one, and it’s already canceled.",
+  "Your reminder to check the oven has been canceled.",
+  "Your reminder has been cancelled.",
+  "I’ve just removed the reminder.",
+  "Reminder 4 is now canceled.",
+  "You don’t have any reminders.",
+  "No pending reminders.",
+  "You have no pending reminders.",
+  "You have 2 active reminders.",
+])("keeps unsupported task and reminder results out of chat — %s", async claim => {
+  plan(say(claim));
+  const reply = await converse("I still need to sort the mail and pack a lunch.", web);
+  expect(reply).toMatch(/haven’t (?:checked or )?changed/);
+  expect(handleTaskTool).not.toHaveBeenCalled();
+  expect(handleScheduleTool).not.toHaveBeenCalled();
+});
+
+it.each([
+  "I haven’t saved anything.",
+  "I couldn’t verify whether that task was saved.",
+  "I haven’t canceled your reminder.",
+  "Would you like me to add those to your list?",
+  "I can remind you. When would be useful?",
+  "Try packing lunch while the coffee brews.",
+  "You can get it done in ten minutes.",
+  "Would you like me to mark that done?",
+  "You saved $10.",
+  "Shopping list\n1. Apples\n2. Oats",
+])("keeps ordinary conversation and suggestions intact — %s", async reply => {
+  plan(say(reply));
+  expect(await converse("What should I do next?", web)).toBe(reply);
+});
+
+it("never retries an organizer call with an uncertain outcome", async () => {
+  const call = use("organize", { command: "Add task buy milk" }, "add");
+  plan(call, call);
+  vi.mocked(handleTaskTool).mockRejectedValueOnce(Error("private write failure"));
+  const reply = await converse("I still need to buy milk.", web);
+  expect(reply).toMatch(/couldn’t verify/);
+  expect(reply).not.toMatch(/private|added|saved/i);
+  expect(handleTaskTool).toHaveBeenCalledTimes(1);
+  expect(think).toHaveBeenCalledTimes(1);
+});
+
 it("reports a planner outage without echoing private error details", async () => {
   vi.mocked(think).mockRejectedValueOnce(new Error("private-provider-marker"));
   const result = await converse("Can we brainstorm?", web);

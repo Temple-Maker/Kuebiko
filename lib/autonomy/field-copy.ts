@@ -43,28 +43,39 @@ function readShape() {
   }
 }
 
-// Check every control against the same all-blank state before and after.
-// Only the expected phone value differs between the two passes.
-async function matches(page: Page, types: Field[], phone: string) {
+// Never return a snapshot unless every control matches the expected state.
+// Omit the disabled SMS control from the values a simulation can receive.
+async function verifiedValues(
+  page: Page,
+  types: Field[],
+  phone: string,
+  practice: boolean,
+) {
   const fields = page.locator("fieldset > *");
-  if ((await fields.count()) !== types.length) return false;
+  if ((await fields.count()) !== types.length) return;
+  const values = new Map<Field, string>();
   for (const [i, type] of types.entries()) {
     const field = fields.nth(i);
     const expectedType = type === "textarea" ? null : type;
-    if ((await field.getAttribute("type")) !== expectedType) return false;
-    if ((await field.inputValue()) !== (type === "tel" ? phone : ""))
-      return false;
-    if (type === "checkbox" && (await field.isChecked())) return false;
+    if ((await field.getAttribute("type")) !== expectedType) return;
+    const value = await field.inputValue();
+    if (value !== (type === "tel" ? phone : "")) return;
+    if (type === "checkbox") {
+      if ((await field.isChecked()) || (practice && !(await field.isDisabled())))
+        return;
+    } else {
+      values.set(type, value);
+    }
   }
-  return true;
+  return values;
 }
 
-export async function applyReplica(digits: string): Promise<boolean> {
+async function inspectReplica(digits: string, practice: boolean) {
   if (typeof digits !== "string" || !/^20255501[0-9]{2}$/.test(digits))
-    return false;
+    return;
   try {
     const types = readShape();
-    if (!types) return false;
+    if (!types) return;
     const systemChrome =
       process.platform === "darwin"
         ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -99,29 +110,48 @@ export async function applyReplica(digits: string): Promise<boolean> {
         attemptedRequest = true;
         return route.abort();
       });
+      // A later practice attempt starts from the corrected state without
+      // dispatching input events. Only the reserved digits above enter HTML.
+      const markup = types.map((type) =>
+        practice && type === "tel"
+          ? controls.tel.replace(">", ` value="${digits}">`)
+          : controls[type],
+      ).join("");
       // No form owner or submit control. Nothing in this fieldset can submit.
       await page.setContent(`<!doctype html>
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">
-        <fieldset>${types.map((type) => controls[type]).join("")}</fieldset>`);
+        <fieldset>${markup}</fieldset>`);
       const missing = page.locator('input[type="tel"]:required:invalid');
       const valid = page.locator('input[type="tel"]:required:valid');
+      if (!practice) {
+        if (
+          !(await verifiedValues(page, types, "", false)) ||
+          (await missing.count()) !== 1 ||
+          (await valid.count()) !== 0 ||
+          attemptedRequest
+        ) return;
+        await page.locator('input[type="tel"]').fill(digits);
+      }
+      const values = await verifiedValues(page, types, digits, practice);
       if (
-        !(await matches(page, types, "")) ||
-        (await missing.count()) !== 1 ||
-        (await valid.count()) !== 0 ||
+        !values ||
+        (await missing.count()) !== 0 ||
+        (await valid.count()) !== 1 ||
         attemptedRequest
-      ) return false;
-      await page.locator('input[type="tel"]').fill(digits);
-      return (
-        (await matches(page, types, digits)) &&
-        (await missing.count()) === 0 &&
-        (await valid.count()) === 1 &&
-        !attemptedRequest
-      );
+      ) return;
+      return values;
     } finally {
       await browser.close();
     }
   } catch {
-    return false;
+    return;
   }
+}
+
+export async function applyReplica(digits: string): Promise<boolean> {
+  return !!(await inspectReplica(digits, false));
+}
+
+export async function practiceValues(digits: string) {
+  return inspectReplica(digits, true);
 }
