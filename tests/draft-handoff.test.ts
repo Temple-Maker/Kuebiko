@@ -293,21 +293,75 @@ it.each([
   expect(prompts[0].tools).toEqual([]);
 });
 
-it.each([false, true])(
-  "asks only for the missing address and carries the draft into review (threaded %s)",
-  async (threaded) => {
+it.each([
+  { threaded: false, answer: to, repeats: 0 },
+  { threaded: true, answer: to, repeats: 0 },
+  { threaded: false, answer: "His email is " + to, repeats: 0 },
+  { threaded: true, answer: "His email is " + to, repeats: 0 },
+  { threaded: true, answer: "His email is " + to, repeats: 3 },
+])(
+  "reviews the signed answer $answer (threaded $threaded, $repeats extra exchanges)",
+  async ({ threaded, answer, repeats }) => {
     const { root } = await firstDraft();
     expect((await ask(names, root.id)).text).toBe(revised);
+    // Six writing exchanges leave exactly one row for the send request.
+    // Its question and answer must not push the first draft turn out.
+    for (let i = 0; i < repeats; i++)
+      expect((await ask(show)).text).toBe(revised);
+    const calls = prompts.length;
     const question = await ask("Could you send it to Taylor?");
     expect(question.text).toBe("What’s the best email address for Taylor?");
-    const calls = prompts.length;
-    const review = await ask(to, threaded ? question.providerId : undefined);
+    const review = await ask(
+      answer,
+      threaded ? question.providerId : undefined,
+    );
     expect(review.text).toBe(preview);
     expect(prompts).toHaveLength(calls);
     await phone("Yes, please", review.providerId);
     expect(submissions).toEqual([
-      expect.objectContaining({ to, subject, body_text: body }),
+      expect.objectContaining({ from, to, subject, body_text: body }),
     ]);
+  },
+);
+
+it.each([
+  "His email is " + to + " or casey@example.org",
+  "His email is " + to + " and cc Casey",
+  "Casey’s email is " + to,
+  "Maybe " + to,
+])(
+  "keeps ambiguous address replies out of the planner and any preview (%s)",
+  async (answer) => {
+    const { root } = await firstDraft();
+    await ask(names, root.id);
+    const question = await ask("Please send it to Taylor.");
+    expect(question.text).toBe("What’s the best email address for Taylor?");
+    const calls = prompts.length;
+    const result = await ask(answer, question.providerId);
+    expect(result.text).not.toMatch(/Should I send|^To:|@/im);
+    expect(prompts).toHaveLength(calls);
+    await phone(undefined, result.providerId);
+    expect(submissions).toEqual([]);
+  },
+);
+
+it.each([
+  "Send it to Taylor and Casey.",
+  "Send the updated email to Taylor or Casey at " + to,
+  "Send it to " + to + " and casey@example.org",
+])(
+  "never turns an ambiguous request into a question that a bare address can approve (%s)",
+  async (text) => {
+    const { root } = await firstDraft();
+    await ask(names, root.id);
+    const calls = prompts.length;
+    const refusal = await ask(text);
+    expect(refusal.text).toMatch(/fresh draft/i);
+    expect(refusal.text).not.toContain("@");
+    const answer = await ask(to, refusal.providerId);
+    expect(answer.text).not.toMatch(/Should I send|^To:|@/im);
+    expect(prompts).toHaveLength(calls);
+    expect(submissions).toEqual([]);
   },
 );
 

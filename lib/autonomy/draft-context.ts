@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { isLocationText } from "../personal/location";
 import { read, type Message } from "../store";
 import { verifiedMailRequest } from "./mail";
@@ -157,7 +158,9 @@ function exchange(
   const rows = messages
     .slice(cutoff + 1)
     .filter((m) => m.channel === (phone ? "photon" : "console"))
-    .slice(-13);
+    // The address question and its answer follow the original 13-row
+    // exchange. They must not evict its first signed writing request.
+    .slice(handoff === "address" ? -15 : -13);
   const current = rows.at(-1);
   if (!current || current.direction !== "in" || current.text !== text) return;
   const first = rows.findLastIndex(
@@ -171,20 +174,20 @@ function exchange(
     (phone && !verifiedChain(turns, messages, ctx))
   )
     return;
-  // An address alone can complete our own outstanding question. Keep
+  // A short address answer can complete our own outstanding question. Keep
   // the verified request, question and answer out of the writing context.
   if (handoff === "address") {
     const request = turns.at(-3),
       question = turns.at(-2);
     if (
-      !request ||
+      !request?.photonOrigin ||
       request.direction !== "in" ||
       !question ||
       question.direction !== "out" ||
       !phone ||
       (ctx.parentMessageId !== undefined &&
         ctx.parentMessageId !== question.providerId) ||
-      now - Date.parse(request.at) >= 300_000 ||
+      now - Date.parse(request.photonOrigin.sentAt) >= 300_000 ||
       now - Date.parse(question.at) >= 300_000
     )
       return;
@@ -360,7 +363,7 @@ export function fillDraftNames(input: Turn[]) {
 
 type Email = { subject: string; body: string };
 const sendRequest =
-  /^(?:(?:can|could|would|will) you )?(?:please )?(?:send|email) (?:it|this|that|(?:the |this |that )?(?:(?:revised|updated|final) )?(?:email|draft|message))(?: to ([\p{L}][\p{L}'’-]{0,39}))?[, ]*(?:please)?[.?!]?$/iu;
+  /^(?:(?:can|could|would|will) you )?(?:please )?(?:send|email) (?:it|this|that|(?:the |this |that )?(?:(?:revised|updated|final) )?(?:email|draft|message))(?: to (.+?))?(?:,? please)?[.?!]?$/iu;
 
 function addressQuestion(request: string, draft: Email) {
   const match = sendRequest.exec(request);
@@ -378,11 +381,47 @@ function addressQuestion(request: string, draft: Email) {
   return "What’s the best email address for " + greeting + "?";
 }
 
+// A private or ambiguous turn ends the writing history. Don't ask for a
+// bare address if there is no verified question it could answer.
+export const restartDraft =
+  "Nothing sent. Could we start a fresh draft for one person, then use just their email address?";
+
 export function missingDraftAddress(text: string, ctx: Context) {
   if (ctx.by !== "photon" || !sendRequest.test(text)) return;
   const input = exchange(text, ctx, true);
   const draft = input && latestEmail(input, true);
-  if (draft) return addressQuestion(text, draft);
+  if (draft) return addressQuestion(text, draft) ?? restartDraft;
+}
+
+// Parse the sole literal answer without rewriting the signed turn. Never
+// treat a named third party, qualifier or second recipient as an answer.
+export function draftAddressAnswer(text: string) {
+  if (text.length > 320) return;
+  const address =
+    /^(?:(?:(?:his|her|their) +)?(?:e-?mail(?: +address)?|address)(?: +is +| *: *)|it(?:['’]s| is) +)?([^\s@]+@[^\s@]+?)[.!?]?$/iu.exec(
+      text,
+    )?.[1];
+  if (
+    address &&
+    address.split("@")[0].length <= 64 &&
+    z.email().max(254).safeParse(address).success
+  )
+    return address;
+}
+
+// A malformed answer must also stay local. This check can only suppress
+// forwarding to the planner. Authorization always goes through exchange().
+export function followsDraftAddressQuestion(ctx: Context) {
+  if (ctx.by !== "photon" || !ctx.photonId) return false;
+  const rows = read().messages.filter((m) => m.channel === "photon");
+  const index = rows.findLastIndex((m) => m.id === ctx.photonId);
+  return rows.some(
+    (m, i) =>
+      m.direction === "out" &&
+      (i === index - 1 ||
+        (!!ctx.parentMessageId && m.providerId === ctx.parentMessageId)) &&
+      m.text.startsWith("What’s the best email address for "),
+  );
 }
 
 // A skipped acknowledgement leaves a correction immediately before the show
@@ -402,12 +441,16 @@ export function repeatDraft(input: Turn[]): string | undefined {
 // Read-only material for a separately authorized preview. The address and
 // permission to act must be established by the caller from the current turn.
 export function recentDraft(text: string, ctx: Context) {
-  if (/^[^\s@]+@[^\s@]+$/u.test(text)) {
+  if (draftAddressAnswer(text)) {
     const prior = exchange(text, ctx, "address");
     if (prior) return latestEmail(prior, true);
     return;
   }
-  if (!text.includes("@") || !/\b(?:send|e-?mail)\b/i.test(text)) return;
+  if (
+    text.split("@").length !== 2 ||
+    !/\b(?:send|e-?mail)\b.*\bto\b/i.test(text)
+  )
+    return;
   const input = exchange(text, ctx, true);
   if (input) return latestEmail(input, true);
 }

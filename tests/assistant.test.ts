@@ -450,14 +450,13 @@ it("checks the requested alternative after a provider has no openings", async ()
     .mockResolvedValueOnce(slot);
   const answer = "Juniper Studio has a Thursday opening at 10:30 am Pacific.";
   const turns = plan(first, fallback, say(answer));
-  const result = await converse(
-    "Check Cedar Studio on Cal.com. If there are no openings, check Juniper Studio instead. Don’t book.",
-    web,
-  );
+  const request =
+    "Check Cedar Studio on Cal.com. If there are no openings, check Juniper Studio instead. Don’t book.";
+  const result = await converse(request, web);
   expect(result).toContain(answer);
   expect(vi.mocked(handleAvailabilityText).mock.calls).toEqual([
-    ["check availability for Cedar Studio"],
-    ["check availability for Juniper Studio"],
+    ["check availability for Cedar Studio", web, request],
+    ["check availability for Juniper Studio", web, request],
   ]);
   expect(turns[1].input.slice(-2)).toEqual([
     first.call,
@@ -1049,7 +1048,7 @@ it("can check a named calendar after public research without exposing other tool
     say("Parking is free. Juniper Studio has an opening Thursday at 10:30 AM PST."),
   );
   const result = await converse(mixedRequest, ctx);
-  expect(handleAvailabilityText).toHaveBeenCalledExactlyOnceWith("check availability for Juniper Studio");
+  expect(handleAvailabilityText).toHaveBeenCalledExactlyOnceWith("check availability for Juniper Studio", ctx, mixedRequest);
   expect(turns[2].input.at(-1)).toMatchObject({ call_id: "juniper", output: slot });
   for (const turn of [turns[1], turns[2]])
     expect(turn.allowed).toEqual(["research", "machine", "availability"]);
@@ -1104,6 +1103,8 @@ it("keeps the same scope after a permitted calendar lookup", async () => {
   expect(turns[2].allowed).toContain("availability");
   expect(handleAvailabilityText).toHaveBeenCalledExactlyOnceWith(
     "check availability for Juniper Studio",
+    ctx,
+    mixedRequest,
   );
 });
 

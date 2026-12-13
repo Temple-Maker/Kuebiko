@@ -377,7 +377,7 @@ it("honors a change of mind before the first recurring send", async () => {
   const r = await message("Actually, cancel it, nevermind.");
   expect(r.text).toMatch(/canceled/);
   expect((await message("What’s my list of reminders?")).text).toMatch(
-    /No pending/,
+    /no pending reminders/i,
   );
   expect(await dispatchDueReminders(vi.fn(), clock + 120000)).toBe(0);
 });
@@ -464,4 +464,44 @@ it.each([
   const result = await message(command);
   expect(result.text).toContain("return library books");
   expect(timers()).toHaveLength(0);
+});
+
+it.each([0, 18 * 60_000])("leaves a greeting alone after an old generic reminder question (delay %s)", async (delay) => {
+  await message("Could you remind me to stretch every minute?");
+  update(db => {
+    db.messages.at(-1)!.text = "I haven’t changed your list. Which task or reminder did you mean?";
+  });
+  vi.setSystemTime(clock + delay);
+  const greeting = await message("Hello!");
+  expect(greeting.text).not.toMatch(/remind|changed|cancel|match that reply/i);
+  expect(timers()[0].status).toBe("scheduled");
+});
+
+it("checks the actual list before asking which reminders to stop", async () => {
+  expect((await message("Can you cancel the reminders?")).text).toMatch(/no pending reminders/i);
+  expect((await message("What reminders do I have?")).text).toMatch(/no pending reminders/i);
+  expect(timers()).toEqual([]);
+  await message("Remind me in 15 minutes to stretch");
+  expect((await message("Could you cancel my reminders?")).text).toMatch(/canceled.*stretch/);
+  expect(timers()[0].status).toBe("canceled");
+});
+
+it("asks which when several reminders match, and never treats a topic change as a selection", async () => {
+  await message("Remind me in 15 minutes to stretch");
+  await message("Remind me in 20 minutes to print the ticket");
+  const choice = await message("Can you cancel the reminders?");
+  expect(choice.text).toMatch(/Which reminder[\s\S]*stretch[\s\S]*print the ticket/);
+  const greeting = await message("Hi!");
+  expect(greeting.text).not.toMatch(/remind|changed|cancel|match that reply/i);
+  expect(timers().map(t => t.status)).toEqual(["scheduled","scheduled"]);
+});
+
+it("follows a new request after a social acknowledgment, without activating old instructions", async () => {
+  await message("What reminders do I have?");
+  const result = await message("Great, can you set a reminder for me to water plants every 2 minutes");
+  expect(result.text).toMatch(/I’ll remind you to water plants every 2 minutes/);
+  expect(timers()).toMatchObject([{text: "water plants", status: "scheduled", due: clock + 120_000}]);
+  expect((await message("Cool, what's on my reminder list?")).text).toContain("water plants");
+  expect((await message("Thanks, could you cancel the reminders?")).text).toContain("I canceled");
+  expect(timers().map(t => t.status)).toEqual(["canceled"]);
 });

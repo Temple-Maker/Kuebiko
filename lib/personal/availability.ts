@@ -211,21 +211,111 @@ function requestedName(text: string) {
   }
 }
 
-function multipleProviders(alias: string, names: string[]) {
-  if (names.length < 2) return false;
+function providerPattern(names: string[]) {
   const options = names
     .toSorted((a, b) => b.length - a.length)
     .map((name) => name.replaceAll(".", "\\."))
     .join("|");
   const word = "[\\p{L}\\p{M}\\p{N}_'’-]";
-  const pattern = new RegExp(
-    `(?<!${word})(${options})(?:['’]s)?(?!${word})`,
-    "giu",
-  );
+  return new RegExp(`(?<!${word})(${options})(?:['’]s)?(?!${word})`, "giu");
+}
+
+function multipleProviders(alias: string, names: string[]) {
+  if (names.length < 2) return false;
+  const pattern = providerPattern(names);
   return (
     new Set(Array.from(alias.matchAll(pattern), (hit) => hit[1].toLowerCase()))
       .size > 1
   );
+}
+
+const windowDay =
+  /\b(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs?|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/g;
+// A time following a saved name belongs to the planner, even if the window
+// is ambiguous. Never turn a partial alias match into a calendar read.
+const timeSuffix = new RegExp(
+  `^,? (?:(?:on|for|for a) )?(?:${day}|${windowDay.source}|before|after|at|noon|midnight|${clock.source})\\b`,
+  "i",
+);
+function qualifiedCalendar(alias: string, names: string[]) {
+  const request = alias.toLowerCase();
+  return names.some(
+    (name) =>
+      request.startsWith(name.toLowerCase()) &&
+      timeSuffix.test(request.slice(name.length)),
+  );
+}
+
+const windowTime =
+  /\b(?:(after|before|at) )?(?:(0?[1-9]|1[0-2])(?::([0-5]\d))? ?([ap])m|(0\d|1[3-9]|2[0-3]):([0-5]\d)|(noon|midnight))(?: (pacific(?: time)?|p[sd]?t))?\b/g;
+
+function clockMinutes(hour: string, minute = "00", period?: string) {
+  let h = Number(hour);
+  if (period) h = (h % 12) + (period.toLowerCase().startsWith("p") ? 12 : 0);
+  return h * 60 + Number(minute);
+}
+
+// Only the planner supplies this turn's original words. Accept one positive
+// calendar constraint. Never infer a date, convert a foreign time zone, or
+// silently drop part of a range, alternative, exclusion or softer preference.
+function requestedWindow(text: string | undefined, names: string[]) {
+  if (!text || text.length > 1000) return;
+  const input = text
+    // Mask a name like “Thursday Studio”, without erasing a weekday or
+    // qualifier elsewhere in the request that happens to be another alias.
+    .replace(providerPattern(names), (match, _, index) => {
+      const prefix = text.slice(0, index);
+      return /\b(?:for|with|check|does|is|see|try|or) +$/i.test(prefix) ||
+        /['’]s$/i.test(match) ||
+        (!prefix && match.includes(" "))
+        ? " provider "
+        : match;
+    })
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .replace(/([ap])\.m\.?/g, "$1m")
+    .replace(/\s+/g, " ");
+  const [weekday, otherDay] = input.matchAll(windowDay);
+  const [time, otherTime] = input.matchAll(windowTime);
+  if ((!weekday && !time) || otherDay || otherTime) return;
+  const rest = input
+    .replace(/\b(?:do not|don't) book(?: anything)?(?= *[.!?]| *$)/g, " ")
+    .replace(windowDay, " ")
+    .replace(windowTime, " ")
+    .replace(/\b(?:if it's full|i'm|i am|what's|when's)\b/g, " ")
+    .replace(
+      /\b(?:actually|only|free|available|availability|check|show|find|look|up|see|any|anything|then|please|can|could|would|you|i|me|we|when|what|does|have|are|is|there|a|an|the|on|for|with|provider|calendar|appointments?|openings?|slots?|times?|instead|try)\b/g,
+      " ",
+    );
+  if (/[^ .,!?]/.test(rest)) return;
+
+  const day = weekday?.[0].slice(0, 3);
+  const [, relation, hour, minute, period, h24, m24, named, zone] = time ?? [];
+  const target =
+    time &&
+    clockMinutes(
+      named === "noon" ? "12" : (h24 ?? hour ?? "0"),
+      m24 ?? minute,
+      period,
+    );
+  return (ms: number) => {
+    // Use the same Pacific wall clock the receipt displays, not the UTC
+    // date or the date key under which the provider grouped the slot.
+    const local = Object.fromEntries(
+      display.formatToParts(ms).map((p) => [p.type, p.value]),
+    );
+    if (day && local.weekday.toLowerCase() !== day) return false;
+    if (target === undefined) return true;
+    if (
+      (zone === "pdt" || zone === "pst") &&
+      local.timeZoneName.toLowerCase() !== zone
+    )
+      return false;
+    const start = clockMinutes(local.hour, local.minute, local.dayPeriod);
+    if (relation === "after") return start > target;
+    if (relation === "before") return start < target;
+    return start === target;
+  };
 }
 
 // A short answer like “Tutor” only makes sense immediately after our own
@@ -300,6 +390,7 @@ function answersQuestion(text: string, ctx: Context, names: string[]) {
 export async function handleAvailabilityText(
   text: string,
   ctx?: Context,
+  windowText?: string,
 ): Promise<string | undefined> {
   const command = clean(text);
   if (clinic.test(command)) return;
@@ -332,6 +423,12 @@ export async function handleAvailabilityText(
       return;
   }
   if (!provider && (!request || multipleProviders(alias, names))) return;
+  if (
+    !provider &&
+    /^check availability for /i.test(command) &&
+    qualifiedCalendar(alias, names)
+  )
+    return;
   if (!provider && /^book with /i.test(command) && explicitReservation(alias))
     return;
   if (
@@ -354,13 +451,21 @@ export async function handleAvailabilityText(
   let summary: string;
   try {
     const [username, eventTypeSlug] = path.split("/");
-    const times = (await calSlots({ username, eventTypeSlug })).slice(0, 3);
+    const all = await calSlots({ username, eventTypeSlug });
+    const matches = requestedWindow(windowText, names);
+    const times: number[] = [];
+    for (const ms of all) {
+      if (!matches || matches(ms)) times.push(ms);
+      if (times.length === 3) break;
+    }
     summary = times.length
       ? [
           `Next openings for ${name} (${timeZone})`,
           ...times.map((t) => display.format(t)),
         ].join("\n")
-      : `Cal.com shows no openings for ${name} in the next ${days} days (${timeZone}).`;
+      : all.length
+        ? `Cal.com shows no openings for ${name} in the next ${days} days that match your requested time (${timeZone}). Other times are available.`
+        : `Cal.com shows no openings for ${name} in the next ${days} days (${timeZone}).`;
   } catch {
     summary = `I couldn’t check availability for ${name} right now.`;
   }

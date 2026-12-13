@@ -1,3 +1,5 @@
+import { requestAfterCourtesy } from "./request-language";
+
 // Recognize a standalone request to see a list before treating its words as
 // the answer to a pending question. The caller still verifies the original
 // signed inbound and reads only items visible to the current owner.
@@ -5,8 +7,7 @@ export function requestedList(
   raw: string,
 ): "My tasks" | "My reminders" | undefined {
   if (raw.length > 500 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw)) return;
-  const request = raw
-    .trim()
+  const request = requestAfterCourtesy(raw)
     .toLowerCase()
     .replaceAll("’", "'")
     .replace(/ +/g, " ")

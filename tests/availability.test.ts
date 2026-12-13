@@ -210,6 +210,212 @@ it("leaves alternatives and compound instructions to the planner without droppin
   expect(lookup).toHaveBeenCalledOnce();
 });
 
+it("passes dates after a complete saved name to the planner without guessing an alias", async () => {
+  vi.stubEnv(
+    "KUEBIKO_SCHEDULES",
+    JSON.stringify({
+      Maple: "maple/other",
+      "Maple Studio": "maple/visit",
+      "Maple Studio Friday": "maple/fridays",
+    }),
+  );
+  for (const text of [
+    "Check availability for Maple Studio on Thursday.",
+    "Check availability for Maple Studio Thursday after 3 PM",
+    "Check availability for Maple Studio on Thurs. after 3p.m.",
+    "Check availability for Maple Studio before noon",
+    "Check availability for Maple Studio on Thursday or Friday",
+  ])
+    expect(await reply(text)).toBeUndefined();
+  expect(
+    await reply("Check availability for Maple Studio East on Thursday"),
+  ).toContain("booking link");
+  expect(lookup).not.toHaveBeenCalled();
+  lookup.mockResolvedValueOnce(Response.json({ status: "success", data: {} }));
+  expect(await reply("Check availability for Maple Studio Friday")).toContain(
+    "https://cal.com/maple/fridays",
+  );
+  expect(lookup).toHaveBeenCalledOnce();
+});
+
+const windowSlots = [
+  "2026-12-14T17:00:00Z",
+  "2026-12-15T17:00:00Z",
+  "2026-12-17T01:00:00Z", // Wednesday afternoon in Pacific time.
+  "2026-12-17T17:30:00Z",
+  "2026-12-17T20:00:00Z",
+  "2026-12-17T23:00:00Z",
+  "2026-12-18T00:30:00Z", // Thursday afternoon in Pacific time.
+  "2026-12-18T02:00:00Z",
+  "2026-12-18T07:00:00Z",
+  "2026-12-18T08:00:00Z",
+  "2026-12-25T01:00:00Z",
+];
+
+async function calendarRead(windowText?: string, slots = windowSlots) {
+  lookup.mockResolvedValueOnce(
+    Response.json({
+      status: "success",
+      data: slots.length ? { "2026-12-17": slots } : {},
+    }),
+  );
+  return (await reply(
+    "Check availability for Life Coach",
+    undefined,
+    windowText,
+  ))!;
+}
+
+it("filters the full set by Pacific weekday and clock before taking three, entirely locally", async () => {
+  const result = await calendarRead(
+    "Actually, I’m only free Thursday after 3 PM. Any openings then?",
+  );
+  expect(result.split("\n")).toEqual([
+    "Next openings for Life Coach (America/Los_Angeles)",
+    "Thu, Dec 17, 4:30 PM PST",
+    "Thu, Dec 17, 6:00 PM PST",
+    "Thu, Dec 17, 11:00 PM PST",
+    "Nothing has been booked. See the full calendar and book on Cal.com.",
+    link,
+  ]);
+  expect(mismatchedSlot("Life Coach Thursday at 4:30 PM", [result])).toBe(
+    false,
+  );
+  expect(mismatchedSlot("Life Coach Thursday at 3 PM", [result])).toBe(true);
+  expect(lookup).toHaveBeenCalledOnce();
+  const [url, options] = lookup.mock.calls[0];
+  expect(options?.method).toBe("GET");
+  expect(Object.fromEntries(new URL(String(url)).searchParams)).toEqual({
+    username: "example-coach",
+    eventTypeSlug: "intro-30",
+    start: "2026-12-13T18:00:00.000Z",
+    end: "2026-12-27T18:00:00.000Z",
+    timeZone: "America/Los_Angeles",
+  });
+});
+
+it.each([
+  [
+    "Check availability for Life Coach on Thursday.",
+    ["Thu, Dec 17, 9:30 AM", "Thu, Dec 17, 12:00 PM", "Thu, Dec 17, 3:00 PM"],
+  ],
+  [
+    "Check availability for Life Coach Thursday after 4:30 p.m.",
+    ["Thu, Dec 17, 6:00 PM", "Thu, Dec 17, 11:00 PM", "Thu, Dec 24, 5:00 PM"],
+  ],
+  ["Any openings before noon on Thursday?", ["Thu, Dec 17, 9:30 AM"]],
+  ["Thursday at 12 PM", ["Thu, Dec 17, 12:00 PM"]],
+  [
+    "Before 9:30 AM Pacific",
+    ["Mon, Dec 14, 9:00 AM", "Tue, Dec 15, 9:00 AM", "Fri, Dec 18, 12:00 AM"],
+  ],
+  ["Friday at midnight", ["Fri, Dec 18, 12:00 AM"]],
+  ["Thu at 16:30", ["Thu, Dec 17, 4:30 PM"]],
+] as const)(
+  "applies the requested window for %s",
+  async (request, expected) => {
+    const result = await calendarRead(request);
+    expect(result.split("\n").slice(1, -2)).toEqual(
+      expected.map((row) => row + " PST"),
+    );
+  },
+);
+
+it("distinguishes no matching slots from a completely empty calendar and preserves provider grounding", async () => {
+  const noMatch = await calendarRead("Thursday after 11 PM");
+  expect(noMatch).toMatch(
+    /^Cal\.com shows no openings for Life Coach in the next 14 days that match/,
+  );
+  expect(noMatch).toContain("Other times are available.");
+  expect(noMatch.split("\n").at(-1)).toBe(link);
+  const other =
+    "Next openings for Life (America/Los_Angeles)\nThu, Dec 17, 9:00 AM PST";
+  expect(
+    mismatchedSlot("Life Coach has Thursday at 9 AM", [other, noMatch]),
+  ).toBe(true);
+  const empty = await calendarRead("Thursday after 11 PM", []);
+  expect(empty.split("\n")[0]).toBe(
+    "Cal.com shows no openings for Life Coach in the next 14 days (America/Los_Angeles).",
+  );
+  expect(empty).not.toContain("Other times");
+  lookup.mockRejectedValueOnce(new Error("offline"));
+  const failed = await reply(
+    "Check availability for Life Coach",
+    undefined,
+    "Thursday",
+  );
+  expect(failed).toContain("I couldn’t check availability");
+  expect(failed).not.toContain("no openings");
+});
+
+it("keeps the unfiltered evidence when the current turn does not specify a single clear window", async () => {
+  const original = await calendarRead();
+  for (const text of [
+    "Thursday or Friday after 3 PM",
+    "I'm not free on Thursday.",
+    "Don't book Thursday at 3 PM. Check openings.",
+    "I prefer Thursday if possible.",
+    "Only Thursday after 3",
+    "Thursday before 3 PM Eastern",
+    "Thursday after 3 PM and before 5 PM",
+    "Thursday between 3 PM and 5 PM",
+    "Thursday, Dec 24",
+    "Thursday at 13:75 PM",
+    "Is parking free on Thursday after 3 PM? Any openings?",
+    "Check Life Coach. My notes say ‘Thursday’.",
+  ])
+    expect(await calendarRead(text), text).toBe(original);
+});
+
+it("separates scheduling words from provider names in the original request", async () => {
+  vi.stubEnv(
+    "KUEBIKO_SCHEDULES",
+    JSON.stringify({
+      ...schedules,
+      "Thursday Studio": "other/calendar",
+      Friday: "other/friday",
+    }),
+  );
+  lookup.mockResolvedValueOnce(
+    Response.json({
+      status: "success",
+      data: { "2026-12-17": windowSlots },
+    }),
+  );
+  const result = await reply(
+    "Check availability for Thursday Studio",
+    undefined,
+    "Check availability for Thursday Studio on Friday.",
+  );
+  expect(result?.split("\n").slice(1, -2)).toEqual([
+    "Fri, Dec 18, 12:00 AM PST",
+  ]);
+  expect(result).toContain("https://cal.com/other/calendar");
+  const compound = await calendarRead(
+    "Check availability for Life Coach on Thurs. after 3p.m. If it's full, try Thursday Studio instead. Don't book.",
+  );
+  expect(compound.split("\n")[1]).toBe("Thu, Dec 17, 4:30 PM PST");
+});
+
+it("uses Pacific clock time during daylight saving and preserves repeated hours", async () => {
+  vi.setSystemTime(new Date("2026-10-31T12:00:00Z"));
+  const slots = [
+    "2026-11-01T07:30:00Z",
+    "2026-11-01T08:30:00Z",
+    "2026-11-01T09:30:00Z",
+  ];
+  const result = await calendarRead("Sunday at 1:30 AM", slots);
+  expect(result.split("\n").slice(1, -2)).toEqual([
+    "Sun, Nov 1, 1:30 AM PDT",
+    "Sun, Nov 1, 1:30 AM PST",
+  ]);
+  expect(
+    (await calendarRead("Sunday at 1:30 AM PST", slots))
+      .split("\n")
+      .slice(1, -2),
+  ).toEqual(["Sun, Nov 1, 1:30 AM PST"]);
+});
+
 async function exchange(channel: "photon" | "console", choice = "Tutor") {
   const at = (ms: number) => new Date(Date.now() - ms).toISOString();
   const user = (id: string, text: string, ms: number): Message => ({

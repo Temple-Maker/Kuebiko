@@ -1,4 +1,5 @@
 import { cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
+import { requestAfterCourtesy } from "./request-language";
 import { requestedList } from "./reminder-list";
 import { reminderOpening, reminderTime } from "./reminder-language";
 import {
@@ -331,8 +332,15 @@ function runTaskCommand(
             (cancel.recurring === undefined ||
               !!reminders[n - 1].repeat === cancel.recurring),
         );
-        if (!matches.length)
+        if (!matches.length) {
+          const pending = reminders.filter(
+            r => visible(r) && (r.status === "scheduled" || r.status === "unconfirmed"),
+          );
+          if (!pending.length) return "You have no pending reminders.";
+          if (pending.every(r => r.status === "unconfirmed"))
+            return "I couldn’t confirm delivery. I can’t take back a message already on its way.";
           return "I couldn’t find a pending reminder that matches. I left the others alone.";
+        }
         if (matches.length > 1) return cancelQuestion(reminders, matches);
         const [n] = matches;
         const r = reminders[n - 1];
@@ -448,7 +456,7 @@ function reminderList(
   });
   return rows.length
     ? "Reminders\n" + rows.join("\n")
-    : "No pending reminders.";
+    : "You have no pending reminders.";
 }
 
 function cancelChoices(
@@ -468,7 +476,7 @@ function cancelChoices(
 // These short replies are only actionable after an authenticated receipt.
 // An extra instruction or a conditional clause invalidates the entire reply.
 function retractsReminder(raw: string) {
-  const reply = phrasing(raw)
+  const reply = phrasing(requestAfterCourtesy(raw))
     ?.toLowerCase()
     .replace(/^(?:actually|wait|on second thought|oops)[,.!]? +/, "")
     .replace(/^(?:please|nvm|never ?mind),? +/, "")
@@ -735,7 +743,8 @@ function reminderTurn(text: string, ctx: Context) {
     /^(?:the )?(first|second|third|fourth|fifth|last|\d+)(?: one)?(?:,? please)?[.!]?$/i
       .exec(text)?.[1]
       .toLowerCase();
-  const snapshot = read().messages.filter((m) => m.channel === "photon");
+  const state: Ledger = read();
+  const snapshot = state.messages.filter((m) => m.channel === "photon");
   const statement = snapshot.at(-5),
     asked = snapshot.at(-4),
     prior = snapshot.at(-3),
@@ -751,19 +760,26 @@ function reminderTurn(text: string, ctx: Context) {
     requestedList(prior.text) === "My reminders" &&
     reminderAnswer(statement.text, asked.text, text)
   );
+  // A reply is a selection only if it points at an actual open choice.
+  // A stale prompt or an unrelated remark must leave chat in control.
+  const selecting =
+    prior && prompt && prompt.direction === "out" &&
+    Date.now() - Date.parse(prompt.at) < 300_000 &&
+    ((prompt.text === oldCancelPrompt && retractsReminder(prior.text)) ||
+      prompt.text.startsWith("Which reminder should I cancel?"));
+  const candidate = selecting ? namedChoice(text) : undefined;
   const name =
-    prompt &&
-    (prompt.text === oldCancelPrompt ||
-      prompt.text.startsWith("Which reminder should I cancel?"))
-      ? namedChoice(text)
-      : undefined;
+    candidate && state.personal?.reminders.some(
+      (r) => (r.status === "scheduled" || (r.repeat && r.status === "unconfirmed")) &&
+        sameActivity(r.text, candidate),
+    ) ? candidate : undefined;
   if (
     !reference &&
     !name &&
     !question &&
     !move &&
     !afterReminderList &&
-    !(position && prompt?.text.startsWith("Which reminder should I cancel?")) &&
+    !(position && selecting && prompt.text.startsWith("Which reminder should I cancel?")) &&
     !(
       prior &&
       prompt &&
@@ -1258,7 +1274,7 @@ const titleKey = (value: string) =>
 function cancellation(
   raw: string,
 ): { number?: number; title?: string; recurring?: boolean } | undefined {
-  const text = phrasing(raw);
+  const text = phrasing(requestAfterCourtesy(raw));
   if (!text) return;
   const request =
     /^(?:actually,? )?(?:cancel|stop|remove|delete|drop|clear|get rid of|i no longer need|i don't need) (?:the |my |that |this )?(?:(recurring|repeating|one[- ]time) )?(.+)$/i.exec(
@@ -1278,7 +1294,7 @@ function cancellation(
     return;
   const number = /^reminder (?:number )?#?([1-9]\d*)$/i.exec(target);
   if (number) return { number: Number(number[1]), recurring };
-  if (/^reminder$/i.test(target)) return { recurring };
+  if (/^reminders?$/i.test(target)) return { recurring };
   const name =
     /^reminders? (?:to|for|about) (.+)$/i.exec(target)?.[1] ??
     /^(.+?) reminders?$/i.exec(target)?.[1] ??

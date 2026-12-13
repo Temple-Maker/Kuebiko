@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { draftContext, recentDraft, repeatDraft } from "@/lib/autonomy/draft-context";
+import { draftContext, missingDraftAddress, recentDraft, repeatDraft } from "@/lib/autonomy/draft-context";
 import type { Context } from "@/lib/autonomy/state";
 import { config } from "@/lib/config";
 import { read, update, type Message } from "@/lib/store";
@@ -282,3 +282,58 @@ it("does not silently use the original draft while a non-name edit is pending", 
   add("out", "Got it.");
   expect(recentDraft(send, add("in", send))).toBeUndefined();
 });
+
+const shortAnswer = "His email is taylor@example.org";
+
+function askAddress() {
+  const text = "Please send it to Taylor.";
+  const prompt = missingDraftAddress(text, add("in", text));
+  expect(prompt).toBe("What’s the best email address for Taylor?");
+  add("out", prompt!);
+  return read().messages.at(-1)!.providerId!;
+}
+
+it("reserves space just for the verified address exchange without enlarging the writing history", () => {
+  const complete = "Subject: " + subject + "\n\n" + revised;
+  write(complete);
+  for (let i = 0; i < 4; i++) {
+    add("in", show);
+    add("out", complete);
+  }
+  const parentMessageId = askAddress();
+  const ctx = { ...add("in", shortAnswer), parentMessageId };
+  expect(recentDraft(shortAnswer, ctx)).toEqual({ subject, body: revised });
+  expect(draftContext(shortAnswer, ctx)).toBeUndefined();
+  expect(
+    recentDraft(shortAnswer, { ...ctx, parentMessageId: "wrong" }),
+  ).toBeUndefined();
+  expect(recentDraft("taylor@example.org", ctx)).toBeUndefined();
+});
+
+it.each([
+  "missing",
+  "stale",
+  "unaccepted",
+  "changed question",
+  "changed request",
+  "other recipient",
+  "interrupted",
+])(
+  "binds a natural address answer to only the current verified question (%s)",
+  (change) => {
+    write("Subject: " + subject + "\n\n" + revised);
+    if (change !== "missing") askAddress();
+    if (change === "stale") vi.setSystemTime(Date.now() + 300_000);
+    if (change === "interrupted") add("in", "Wait");
+    update(({ messages }) => {
+      if (change === "unaccepted") delete messages.at(-1)!.providerId;
+      if (change === "changed question")
+        messages.at(-1)!.text = "What’s the best email address for Sam?";
+      if (change === "changed request")
+        messages.at(-2)!.text = "Don't send this.";
+      if (change === "other recipient")
+        messages.at(-2)!.text = "Send it to Sam.";
+    });
+    expect(recentDraft(shortAnswer, add("in", shortAnswer))).toBeUndefined();
+  },
+);

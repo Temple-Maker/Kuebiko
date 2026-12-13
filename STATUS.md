@@ -133,3 +133,11 @@ A live, signed reply cleared the missing-number rule on an offline copy and auto
 Florence keeps the latest draft through name changes, shows the same wording on request and can ask for just the missing address. With fictional names and a live writing model, the original topic and the reply produced a review with the right greeting, signature and recipient. No email was sent. A separate, fresh approval still controls sending.
 
 Short reminder replies can resume a specific pending question across a list lookup. Receipts use the activity and local time. A change of preference keeps public alternatives available for comparison. Calendar questions can name two providers, and forecast answers require matching evidence. The calendar and forecast tests used synthetic results. A real handset check of the latest reminder wording is still pending.
+
+## 15:21 · Knowing when a conversation has moved on
+
+An old generic question intercepted an unrelated greeting. The reminder handler now checks the prior request, age and actual reminder choices before treating a reply as a name. A cancellation request checks the saved list first. A signed synthetic conversation using a live model greeted the user normally, showed an empty list, set a recurring reminder and canceled it. Phone delivery was stubbed for that check.
+
+An address supplied in a short sentence can complete the draft review. Calendar reads apply a clear weekday or time limit before picking the first three openings. Isolated tests covered a late afternoon slot after three morning options. No appointments or emails were sent.
+
+A separate handset message began with an acknowledgment that hid a complete scheduling request. No timer was created. Parsing now separates ordinary courtesies from the actual request while keeping the original signed text. Tests cover a two-minute series, cancellation, list questions and changes to follow-ups, plus conditions and quotes that must never create a timer.

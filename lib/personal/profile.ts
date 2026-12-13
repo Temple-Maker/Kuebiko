@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { verifiedMailRequest } from "../autonomy/mail";
 import { config } from "../config";
+import { requestAfterCourtesy } from "./request-language";
 
 type Context = { by: string; sentAt?: string; photonId?: string };
 const defaults = { enabled: true, quietStart: 21, quietEnd: 9, snoozeUntil: 0 };
@@ -127,7 +128,7 @@ type FollowRequest = "pause" | "resume" | "status" | "duration" | { minutes: num
 // to other handlers. Authentication always uses the original message.
 function followRequest(raw: string): FollowRequest | undefined {
   if (raw.length > 500 || /[\p{C}\p{Zl}\p{Zp}]/u.test(raw)) return;
-  const text = raw.trim().toLowerCase()
+  const text = requestAfterCourtesy(raw).toLowerCase()
     .replaceAll("’", "'").replace(/[‐‑]/g, "-").replace(/ +/g, " ")
     .replace(/[.!?]$/, "").replace(/,? (?:please|thanks|thank you)$/, "")
     .replace(/^(?:please,? )?(?:(?:could|can|would|will) (?:you|we) (?:please )?|you can )?/, "")

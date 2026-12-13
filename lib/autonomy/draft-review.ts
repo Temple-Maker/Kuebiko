@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { prepareDraftEmail } from "../personal/contacts";
-import { missingDraftAddress, recentDraft } from "./draft-context";
+import {
+  draftAddressAnswer,
+  followsDraftAddressQuestion,
+  missingDraftAddress,
+  recentDraft,
+  restartDraft,
+} from "./draft-context";
 import type { Context } from "./state";
 
 // A request to use text Florence already wrote can prepare a preview only.
@@ -42,7 +48,7 @@ export function draftRecipient(text: string) {
     );
   if (
     !named ||
-    /\b(?:and|or|but|except|unless|if|then|later|not|cc|bcc|instead)\b/i.test(
+    /\b(?:and|or|plus|with|also|copy|but|except|unless|if|then|later|not|cc|bcc|instead)\b/i.test(
       named[1],
     )
   )
@@ -51,27 +57,29 @@ export function draftRecipient(text: string) {
 }
 
 export function reviewRecentEmail(text: string, ctx: Context) {
-  if (!text.includes("@")) return missingDraftAddress(text, ctx);
-  const address = text.replace(/[.!?]$/, "");
-  const answer = z.email().max(254).safeParse(address).success;
-  const recipient = answer
+  const normalized = text.normalize("NFKC");
+  if (!normalized.includes("@")) return missingDraftAddress(text, ctx);
+  if (!text.includes("@") || normalized.split("@").length !== 2)
+    return restartDraft;
+  const address = draftAddressAnswer(text);
+  const recipient = address
     ? { address, name: undefined }
     : draftRecipient(text);
   if (!recipient) {
+    if (followsDraftAddressQuestion(ctx)) return restartDraft;
     if (
-      /(?:drafted|wrote|above|previous draft|(?:send|email) (?:it|that|this) to)/i.test(
-        text,
+      /(?:drafted|wrote|above|previous draft|\b(?:cc|bcc)\b|\b(?:e-?mail(?: address)?|address) (?:is|was)\b|\b(?:send|e-?mail) (?:it|that|this|the|my|draft|message|(?:revised|updated|final) (?:e-?mail|draft|message)) +)/i.test(
+        normalized,
       ) &&
       !/^(?:email \S+@\S+: |send email to \S+ saying )/i.test(text)
     )
-      return "I haven’t sent anything. Which one address should I use for the draft?";
+      return restartDraft;
     return;
   }
   if (ctx.by !== "photon")
     return "I can review this with you on your paired phone. Nothing was sent.";
   const draft = recentDraft(text, ctx);
-  if (answer && !draft)
-    return "I have the address. Which email did you want to send? Nothing was sent.";
+  if (address && !draft) return restartDraft;
   if (!draft)
     return "I couldn’t match that to a recent draft in this conversation. Which message did you want to use? Nothing was sent.";
   if (/\[[^\]]+\]|\{[^}]+\}/.test(draft.subject + " " + draft.body))

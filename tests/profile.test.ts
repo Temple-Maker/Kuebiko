@@ -411,3 +411,11 @@ it("keeps unrelated preferences when a follow-up changes the kind of outing", ()
   expect(context).toContain("quiet cafés");
   expect(context).not.toContain("outdoors");
 });
+
+it("understands a new follow-up request after a conversational acknowledgment", () => {
+  web("Great, could you put my follow-ups on hold for now?");
+  expect(settings().enabled).toBe(false);
+  expect(web("Okay, are follow-ups still paused?")).toMatch(/paused/i);
+  web("Sounds good. You can start checking in again.");
+  expect(settings().enabled).toBe(true);
+});

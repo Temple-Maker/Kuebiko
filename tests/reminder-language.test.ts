@@ -122,7 +122,9 @@ describe.each(["direct", "planner"])("%s reminder language", (route) => {
     const title = "call my friend about the meeting";
     await submit(request.replace("stretch", title), { ...plan, title });
     expect(await poll(60)).toBe(1);
-    expect(send.mock.calls[0][0]).toBe("Time to call your friend about the meeting.");
+    expect(send.mock.calls[0][0]).toBe(
+      "Time to call your friend about the meeting.",
+    );
   });
 
   it.each(["for 2 times", "for 3 minutes"])(
@@ -172,9 +174,13 @@ it("rejects planner omissions in the title, start, verbatim repeat and limit", a
     await handleScheduleTool(text, inbound(text), proposal);
     expect(await phone("My reminders")).toBe(before);
   }
-  expect(await handleScheduleTool(text, inbound(text), full)).toContain("call your friend about the meeting");
+  expect(await handleScheduleTool(text, inbound(text), full)).toContain(
+    "call your friend about the meeting",
+  );
   expect(await poll(120)).toBe(1);
-  expect(send.mock.calls[0][0]).toBe("Time to call your friend about the meeting.");
+  expect(send.mock.calls[0][0]).toBe(
+    "Time to call your friend about the meeting.",
+  );
 });
 
 it.each([
@@ -189,3 +195,43 @@ it.each([
   expect(await phone("My reminders")).toBe(before);
   expect(await poll(600)).toBe(0);
 });
+
+it.each([
+  "Great, can you",
+  "Thanks! Could you",
+  "Perfect. Would you",
+  "Okay so can you",
+  "Hey Florence, thanks. Can you",
+  "Sounds good, will you",
+  "That’s helpful! Please",
+])("honors a separate request after %s", async (opening) => {
+  const text =
+    opening + " set a reminder for me to water plants every 2 minutes";
+  const receipt = await phone(text);
+  expect(receipt).toContain("water plants every 2 minutes");
+  expect(await poll(119)).toBe(0);
+  expect(await poll(120)).toBe(1);
+  expect(await poll(240)).toBe(1);
+  expect(await phone("Thanks, cancel the reminder to water plants")).toContain(
+    "I canceled",
+  );
+  expect(await poll(360)).toBe(0);
+});
+
+it.each([
+  "Great, if I get home, can you",
+  "Great, don’t",
+  "Okay, maybe",
+  "Sounds good, but do not",
+  "He said thanks, please",
+  "Thank you for the example: can you",
+  "If you can, please",
+])(
+  "never drops a condition, instruction or quotation in %s",
+  async (opening) => {
+    await phone(
+      opening + " set a reminder for me to water plants every 2 minutes",
+    );
+    expect(await poll(120)).toBe(0);
+  },
+);

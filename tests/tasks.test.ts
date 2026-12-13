@@ -349,7 +349,7 @@ it("does not accept a partial activity, an omitted limit or quoted instructions"
       repeat: "",
       end: "",
     });
-    expect(await web("My reminders")).toMatch(/No pending/);
+    expect(await web("My reminders")).toMatch(/no pending reminders/i);
   }
 });
 
