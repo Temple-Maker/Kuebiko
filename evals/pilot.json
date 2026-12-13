@@ -1,0 +1,106 @@
+{
+  "transport": "signed Photon fixture, no real phone",
+  "browser": "notte",
+  "smol": true,
+  "events": [
+    {
+      "chore": "intake",
+      "traceId": "bb80ca6c78c29b9345f5290d99fafd49",
+      "ref": "FORM-F39AAFEA1F",
+      "events": 25,
+      "modelUsd": 0.00152325,
+      "preferenceApplied": false,
+      "recapLinked": true,
+      "activityLinked": true,
+      "review": {
+        "outcomeVerified": true,
+        "approvalVerified": true,
+        "receiptVerified": true,
+        "stoppedBeforeSubmission": false,
+        "pageReads": 10,
+        "eventCount": 25,
+        "traceRead": true,
+        "traceMatches": true,
+        "traceReadAttempts": 1
+      },
+      "evaluationRunId": "cmxmb8gi405f1tay15rny9wxl",
+      "publication": "uploaded"
+    },
+    {
+      "chore": "book",
+      "traceId": "6541e813fbeba047edb694e625e91067",
+      "ref": "APT-B73636D9BE",
+      "slot": "Mon, Dec 14 at 9:30 AM Pacific",
+      "events": 26,
+      "modelUsd": 0.001617,
+      "preferenceApplied": false,
+      "recapLinked": true,
+      "activityLinked": true,
+      "review": {
+        "outcomeVerified": true,
+        "approvalVerified": true,
+        "receiptVerified": true,
+        "stoppedBeforeSubmission": false,
+        "pageReads": 10,
+        "eventCount": 26,
+        "traceRead": true,
+        "traceMatches": true,
+        "traceReadAttempts": 1
+      },
+      "evaluationRunId": "cmxmb9j5b05futay1xmpimpd4",
+      "publication": "uploaded",
+      "feedback": {
+        "preference": "group",
+        "publication": "uploaded",
+        "evaluationRunId": "cmxmb9kru05gjtay1biuvl4pe"
+      }
+    },
+    {
+      "chore": "records",
+      "traceId": "7f5a6b2d4d7d658cf551878e47bc01ff",
+      "ref": "FORM-2C138FFC67",
+      "events": 22,
+      "modelUsd": 0.00109725,
+      "preferenceApplied": false,
+      "recapLinked": true,
+      "activityLinked": true,
+      "review": {
+        "outcomeVerified": true,
+        "approvalVerified": true,
+        "receiptVerified": true,
+        "stoppedBeforeSubmission": false,
+        "pageReads": 7,
+        "eventCount": 22,
+        "traceRead": true,
+        "traceMatches": true,
+        "traceReadAttempts": 2
+      },
+      "evaluationRunId": "cmxmballi05gwtay1m2etzjhm",
+      "publication": "uploaded"
+    },
+    {
+      "chore": "book",
+      "traceId": "746e18450184b37b38bd5a9aa4e7c33b",
+      "ref": "APT-2ECAD375D4",
+      "slot": "Mon, Dec 14 at 2:30 PM Pacific",
+      "events": 24,
+      "modelUsd": 0.0011445,
+      "preferenceApplied": true,
+      "recapLinked": true,
+      "activityLinked": true,
+      "review": {
+        "outcomeVerified": true,
+        "approvalVerified": true,
+        "receiptVerified": true,
+        "stoppedBeforeSubmission": false,
+        "pageReads": 7,
+        "eventCount": 24,
+        "traceRead": true,
+        "traceMatches": true,
+        "traceReadAttempts": 1
+      },
+      "evaluationRunId": "cmxmbbuef05hptay1qed4358n",
+      "publication": "uploaded"
+    }
+  ]
+}

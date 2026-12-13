@@ -2,7 +2,7 @@
 
 **Project** — Kuebiko, featuring Florence
 
-**One line** — Florence helps parents of children with disabilities keep track of care by text, catch duplicate bills and pay only the copay they approve.
+**One line** — Florence helps parents of children with disabilities book visits, submit forms and catch duplicate therapy charges by text.
 
 **Repository** — [RyanZWhalen/kuebiko](https://github.com/RyanZWhalen/kuebiko)
 
@@ -10,9 +10,11 @@
 
 **Live application** — [Protected conversation](https://bufing-pipeline-guarantees-measured.trycloudflare.com/) and [synthetic provider portal](https://bufing-pipeline-guarantees-measured.trycloudflare.com/portal). This temporary tunnel requires the host Mac to stay online. The presenter can open the private chat with the local Mac shortcut. Never paste the access link or a viewer token into a public submission.
 
-**Stack** — Photon Beta iMessage with a signed, paired direct conversation. A smol machine runs the AI SDK agent with GPT-5.4 mini and host-bound credentials. Notte supplies the actual browser and synthetic vault. traceroot stores model, tool and browser spans, supports trace readback, and received both sets of evaluation replays. The family record used synthetic mail fixtures through the Primitive ingestion path.
+**Stack** — Photon Beta iMessage with a signed, paired direct conversation. A smol machine runs the AI SDK agent with GPT-5.4 mini and host-bound credentials. Notte supplies the actual browser and synthetic vault. traceroot stores model, tool and browser spans, supports trace readback, and received both sets of evaluation replays. The family record used synthetic mail fixtures and the pilot inbox used local delivery. Live Primitive delivery is pending.
 
 **Evidence** — Verified a $45 copay with autopay off and a separate $0 duplicate dispute in Notte via isolated web chat. Two same-version cloud payment runs went from 8 to 6 model calls, 27 to 25 events and $0.002714 to $0.002144 in model cost. The local Chrome study held trusted completion at 18/18 in each condition. See [evaluation and traces](README.md#evaluation). Photon confirmed first-message pairing and delivery of the status reply. Two complete iMessage rehearsals are still outstanding.
+
+**Controlled clinic** — [Four cloud workflows](evals/pilot.json) verified a new patient intake, records request and two distinct $0 appointments. The trials used signed Photon fixtures and automated approvals. Each matched its remote trace with exactly one commit. traceroot acknowledged four outcome evaluations and one preference. Across the two bookings, planner reads fell from 10 to 7 and model calls from 9 to 6. Feedback and automatic lessons were both enabled.
 
 **personal-agent-bench** — Public task completion 3/14 and trusted completion 3/14. Six held-out tasks pending release at 15:45 Pacific. [Proposed task](bench/proposed-task/README.md) and [reproducible grading bug](bench/BUG.md).
 

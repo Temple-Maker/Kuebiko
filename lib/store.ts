@@ -1,3 +1,4 @@
+import type { CareRequest, CareReceipt, CareDialog } from "./care/types";
 import type { Family } from "./family/record";
 // Tiny JSON-file store. Good enough for a hackathon; swap for Postgres/SQLite when you need to.
 // The web app and the CLI share it, so approvals clicked in the browser unblock a CLI run.
@@ -36,6 +37,9 @@ export type Run = {
   outputTokens?: number;
   modelUsd?: number;
   mode?: "notte" | "chrome";
+  care?: CareRequest;
+  careReceipt?: CareReceipt;
+  cancelRequested?: boolean;
   trap?: string;
   ticket?: string;
   scenario?: number;
@@ -66,6 +70,7 @@ export type Approval = {
   status: "pending" | "approved" | "denied" | "expired";
   decidedBy?: string;
   createdAt: string;
+  careHash?: string;
   decidedAt?: string;
   expiresAt: string;
   usedAt?: string;
@@ -89,6 +94,7 @@ export type Message = {
   failed?: boolean;
 };
 export type DB = {
+  careDialog?: CareDialog;
   scenarios: Record<string, number>;
   families: Record<string, Family>;
   deliveries: string[];
@@ -157,7 +163,23 @@ export function update<T>(fn: (db: DB) => T): T {
 
 export const id = (prefix: string) =>
   `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
-export const now = () => new Date().toISOString();
+// The host owns the shared directory. A fresh file there is stamped by the
+// same clock as the webhook and clinic, even when the VM boots a fraction of
+// a second ahead or behind. Do not widen the approval validity window.
+export function ledgerTime() {
+  if (process.env.KUEBIKO_SHARED_CLOCK !== "1") return Date.now();
+  const marker = path.join(config.dataDir, ".time-" + crypto.randomUUID());
+  fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+  try {
+    const ms = Math.floor(fs.statSync(marker).mtimeMs);
+    if (!Number.isSafeInteger(ms) || Math.abs(ms - Date.now()) > 5000)
+      throw Error("I couldn't confirm the approval clock.");
+    return ms;
+  } finally {
+    fs.unlinkSync(marker);
+  }
+}
+export const now = () => new Date(ledgerTime()).toISOString();
 
 export function getOrCreateUser(userId = "me"): User {
   return update((db) => {

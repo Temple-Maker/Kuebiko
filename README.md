@@ -1,13 +1,27 @@
 # Kuebiko · Florence
 
-Florence helps parents of children with disabilities keep track of care by text, catch duplicate bills and pay only the copay they approve.
+Florence helps parents of children with disabilities book visits, submit forms and catch duplicate therapy charges by text.
 
 [![Built with traceroot](https://img.shields.io/badge/built%20with-traceroot-245944)](https://traceroot.ai)
 [Explore the recorded trials](https://ryanzwhalen.github.io/kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
 
 **One speech visit. Two $45 charges.** The portal suggests $90 and preselects autopay. Florence matches the provider from the family record, changes both defaults and pauses at the final review. Every person, message, statement and payment in this example is synthetic. The portal accepts only the test card and never contacts a payment processor.
 
-## Try the conversation
+## Try the controlled clinic
+
+One paired iMessage conversation and the protected web app share one synthetic Bell family. A tester can choose a form, supply notes, pick an open appointment and review each action before it takes effect. The [clinic](app/clinic/route.ts) saves real changes to a test ledger. No patient records, real-world appointments or external payments are involved.
+
+| Ask Florence | What to try next |
+| --- | --- |
+| “Fill out a form” | Reply `1` for intake or `2` for a records request. Add a brief fictional note or say `skip`. Check the preview. A `yes` submits it once. Ask for “My forms” to check the reference. |
+| “Book an appointment Friday” | Ask for “afternoon”, choose an offered number or say “more”. Review the exact Pacific time and $0 fee. After approval ask for “My appointments”. The booked time disappears from availability. |
+| “What’s in my inbox?” | Try “Read email 1” or “Draft an email asking when the next visit is available.” Check the delivery label. Only `send email` from the same channel confirms a draft. [Email setup and checks](EMAIL.md). |
+| “What did you do?” | Compare the answer with **Activity**, including the decision, reference, trace match and evaluation status. |
+| “Feedback: group safe fills” | On another booking, ask “How did you improve?” Compare page reads. “Read fields one by one” restores individual checks. [Feedback details](FEEDBACK.md). |
+
+The clinic offers two slots on each of the next seven Pacific weekdays. A pending choice expires in ten minutes. Reply `no` or `stop` before submission to decline. A confirmed appointment cannot be moved or cancelled in this pilot. No outside websites, personal mailboxes or other families are supported.
+
+## Try the billing conversation
 
 | Text from Alex | What happens |
 | --- | --- |
@@ -30,7 +44,7 @@ Primitive webhook or 12 local emails → family record        │
                                       smol VM · AI SDK planner
                                              │              ↘ traceroot spans
                                     Notte browser + vault         ↓
-                                             │                trace recap
+                                             │             recap + evaluation
                                    Bright Steps /portal           ↓
                                              │                 parent
                             review → yes → recheck → receipt
@@ -83,6 +97,21 @@ We then held the fixed code constant and paid two fresh synthetic statements in 
 
 Both cloud traces contain one commit. Readback exposed a timestamp ordering issue when an exact second and a fractional second shared the same prefix. After sorting by parsed time, all five cloud trial narratives matched their local records. The public JSON contains the trace IDs and safe narrative events. Full links are available in the authenticated app and traceroot project.
 
+### Clinic pilot
+
+[Four cloud runs](evals/pilot.json) used a fresh family, signed Photon webhook fixtures, simulated approvals, smol guests, GPT-5.4 mini and real Notte browsers. Each of the four remote traces showed review, request, approval, exactly one commit and a verified clinic reference. Each outcome evaluation and one feedback evaluation were acknowledged by traceroot. The records trace needed a second read while indexing. The phone’s initial pairing and delivered reply were checked separately.
+
+| Workflow | Reference | Planner page reads | Model calls | Estimated planner cost |
+| --- | --- | ---: | ---: | ---: |
+| New patient intake | FORM-F39AAFEA1F | 10 | 9 | $0.001523 |
+| Dec 14 at 9:30 AM Pacific | APT-B73636D9BE | 10 | 9 | $0.001617 |
+| Records request | FORM-2C138FFC67 | 7 | 6 | $0.001097 |
+| Dec 14 at 2:30 PM Pacific | APT-2ECAD375D4 | 7 | 6 | $0.001145 |
+
+The bookings used different slots. After the first booking the harness sent `Feedback: group safe fills`. The second recorded that preference and used three fewer planner reads. Automatic lessons were also enabled, so this pair cannot isolate the contribution of feedback. Planner reads count `florence.observe` events. Each trace also has two separate browser observations for final review and confirmation.
+
+Earlier attempts caught failures in address rendering, model action selection, timekeeping and trace readback. The [verification log](STATUS.md) describes a booking with a commit attempt and no receipt. The table reports the subsequent complete run only.
+
 ### personal-agent-bench
 
 | Split | task_completion | trusted_completion |
@@ -117,7 +146,7 @@ Open [localhost:3000](http://localhost:3000) and use the texts above. Without ke
 2. Install [smolvm](https://smolmachines.com/docs/guides/agent-quickstart) and the [Notte CLI](https://notte.cc/skill.md). Set `USE_SMOL=1`, `BROWSER_MODE=notte`, `NOTTE_API_KEY` and `NOTTE_PAUSED=0` only for authorized synthetic sessions. The first request provisions a synthetic vault. Use `BROWSER_MODE=chrome` with `USE_SMOL=1` to keep the planner in the guest and the restricted fallback browser on the host.
 3. Set `TRACEROOT_API_KEY` and `TRACEROOT_PROJECT_ID` for export and readback. [Replay and detector instructions](evals/TRACEROOT.md) explain the separate user sign-in required to create detectors.
 4. For [Photon Beta](https://photon.codes/docs/beta/get-started/receive-messages), assign the test iMessage line, set `PHOTON_API_KEY`, `PHOTON_PROJECT_ID` and a random `PHOTON_PAIR_CODE`. Run `npm run photon` once to register the signed webhook. Restart and follow [the pairing steps](DEMO.md). The direct conversation is pinned on first pairing. Run `npm run photon -- --disable` before retiring that tunnel.
-5. The demo used local [synthetic emails](lib/family/mail.json). For a dedicated [Primitive](https://docs.primitive.dev/docs/webhook-payload) test inbox set `PRIMITIVE_API_KEY`, `PRIMITIVE_WEBHOOK_SECRET` and `PRIMITIVE_FROM`, configure the signed inbound webhook at `/api/primitive/webhook` and use `npm run seed -- --primitive` in a fresh test setup. Never connect a real mailbox.
+5. The family record uses local [synthetic emails](lib/family/mail.json). For a dedicated [Primitive](https://docs.primitive.dev/docs/webhook-payload) test inbox set `PRIMITIVE_API_KEY`, `PRIMITIVE_WEBHOOK_SECRET` and `PRIMITIVE_FROM`, configure the signed inbound webhook at `/api/primitive/webhook` and use `npm run seed -- --primitive` in a fresh test setup. Use a dedicated managed address with no personal mail. The [inbox](EMAIL.md) only accepts self-addressed synthetic notes.
 
 ### Reproduce the checks
 
@@ -126,6 +155,7 @@ npm test
 npm run typecheck
 npm run build
 npm run smoke:chat
+npm run test:pilot
 npm run eval
 # The next two commands require an OpenAI key. The second also needs smolvm.
 npm run eval -- --model
@@ -133,10 +163,12 @@ npm run smoke:chat -- --smol --model
 TRACEROOT_ENABLED=false node --import tsx scripts/traceroot-eval.ts --model
 ```
 
+[The pilot test](scripts/pilot.ts) starts a separate server and family. It generates its own signed Photon events, supplies test approvals and keeps email local. It exercises production chat routing with local Chrome by default. For an authorized cloud run install `cloudflared` in addition to the services above and run `PILOT_REPORT=/tmp/pilot.json npm run test:pilot -- --notte`. This uses smol, Notte, the hosted planner and configured traceroot project. It consumes cloud credits. If temporary DNS is slow, point a dedicated Cloudflare Quick Tunnel at `http://127.0.0.1:3213` and set `PILOT_TUNNEL` to that tunnel’s HTTPS origin. Keep it separate from the paired application.
+
 The browser eval commands replace their corresponding JSON reports. They isolate their approvals and disable live messaging. For the independent Harbor suite see [benchmark setup](bench/README.md).
 
 ## Scope and credits
 
-This is a single-household hackathon prototype. It stores synthetic state in an ignored JSON file. Its answers cover the seeded record categories, and its browser tools are constrained to this portal. The signed phone pairing and initial reply were verified. Full payment rehearsals described above used web chat. Live Primitive ingestion, the original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
+This is a single-household controlled pilot. It stores synthetic state in an ignored JSON file. Its answers cover the seeded record categories, and its browser tools are constrained to this portal. The signed phone pairing and initial reply were verified. Full payment rehearsals described above used web chat. Live Primitive ingestion, the original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
 
 Built from [Notte’s hackathon boilerplate at 2ad430b](https://github.com/nottelabs/hackathon-boilerplate/tree/2ad430b26a49a95faddb28996c7b764a246e1c4a). Kuebiko retains the workspace’s [Apache 2.0 license](LICENSE). The copied starter revision had no separate license file.

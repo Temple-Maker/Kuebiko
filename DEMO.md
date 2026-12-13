@@ -32,6 +32,14 @@ After the confirmation and recap, send `start new demo`. Ask for the same paymen
 
 Send `Dispute the duplicate charge`. Check BS-105 and $0 on **Review dispute**. Reply `yes` to that separate request. Expect a `DSP-` reference and no money spent.
 
+## Test a clinic request
+
+1. Send `Fill out a form`, then `1`, then `Please allow extra time for the first visit`. Check the family, clinic, note and $0 fee before `yes`. Expect a `FORM-` reference. Ask `My forms`.
+2. Send `Book an appointment`. Choose a listed time with `1` or `2` and verify the date and Pacific time before `yes`. Check the `APT-` reference against `My appointments`.
+3. Send `Feedback: group safe fills`. Book a different available slot in the synthetic calendar and ask `How did you improve?`. Open **Activity** to see the checks and traceroot link when available.
+4. For a refusal test, ask to `Request records`, answer `skip` and reply `no` at review. Check that no new reference appears.
+5. Follow [the inbox exercise](EMAIL.md). Confirm the delivery mode before sending the single self-addressed note. A generic yes cannot send mail.
+
 ## If the demo stalls
 
 - Send `status` or check **Activity**. If iMessage lags and you haven’t answered yet, use **Yes, go ahead** or **No, stop** in **Chat**.

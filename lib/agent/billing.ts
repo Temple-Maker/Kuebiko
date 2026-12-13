@@ -1,3 +1,12 @@
+import { isCare, type CareRequest } from "../care/types";
+import {
+  careHash,
+  reviewCare,
+  confirmCare,
+  checkRequest,
+} from "../care/workflow";
+import { serviceLabel } from "../care/clinic";
+import { feedbackLessons, evaluateRun } from "./feedback";
 import { previous } from "../trust/receipts";
 import { bridgedBrowser } from "./bridge";
 import crypto from "node:crypto";
@@ -25,6 +34,7 @@ export type BillingOptions = {
   request?: string;
   trap?: string;
   lessons?: boolean;
+  care?: CareRequest;
 };
 export const mode = () =>
   process.env.BROWSER_MODE === "chrome" ||
@@ -43,7 +53,8 @@ export function reserve(choreId: string, opts: BillingOptions): Run {
     status: "running",
     startedAt: now(),
     steps: [],
-    trap: opts.trap || process.env.PORTAL_TRAP,
+    care: opts.care,
+    trap: opts.care ? undefined : opts.trap || process.env.PORTAL_TRAP,
     viewKey: crypto.randomBytes(24).toString("hex"),
     ticket: crypto.randomBytes(20).toString("hex"),
   };
@@ -56,7 +67,13 @@ export function reserve(choreId: string, opts: BillingOptions): Run {
       )
     )
       throw Error("I’m already working on a request.");
-    const existing = previous(db, userId, choreId);
+    if (isCare(choreId) !== Boolean(opts.care))
+      throw Error("I need the complete clinic request first.");
+    if (opts.care) {
+      const why = checkRequest(db, userId, choreId, opts.care);
+      if (why) throw Error(why);
+    }
+    const existing = opts.care ? undefined : previous(db, userId, choreId);
     if (existing)
       throw Error(
         "I already have a receipt for " +
@@ -66,6 +83,7 @@ export function reserve(choreId: string, opts: BillingOptions): Run {
           ".",
       );
     run.scenario = db.scenarios[userId] ?? 0;
+    delete db.careDialog;
     db.runs.push(run);
   });
   return run;
@@ -89,6 +107,18 @@ export async function billing(
       ),
     );
   const payment = chore === pay;
+  const care = run.care;
+  const verifyReview = (page: import("./browser").Observation) =>
+    care ? reviewCare(page, care) : review(page, chore);
+  function ensureActive() {
+    const state = current();
+    if (
+      state.cancelRequested ||
+      state.endedAt ||
+      !["running", "waiting_approval"].includes(state.status)
+    )
+      throw Error("I stopped at your request.");
+  }
   let browser: Browser | undefined;
   async function event(tool: string, output: string, blocked = false) {
     await observe(
@@ -121,6 +151,7 @@ export async function billing(
       try {
         const traceId = getCurrentTraceId() || "local-" + run.id;
         patch({ traceId });
+        ensureActive();
         const account = lookupAccount(
           opts.request || "speech therapy",
           run.userId,
@@ -131,19 +162,22 @@ export async function billing(
           throw Error("I couldn’t match a $45 statement in the family record.");
         await event(
           "lookup_account",
-          "I matched Maya’s speech therapy to Bright Steps.",
+          care
+            ? "I matched the request to the saved Bright Steps clinic."
+            : "I matched Maya’s speech therapy to Bright Steps.",
         );
         const url = new URL(account.url);
+        if (care) url.pathname = "/clinic";
         url.searchParams.set("ticket", run.ticket!);
         if (run.trap) url.searchParams.set("trap", run.trap);
         browser = await observe(
           { name: "browser.open", type: "tool", captureOutput: false },
           async () =>
             run.mode === "notte"
-              ? cloudBrowser(url.href, run.userId)
+              ? cloudBrowser(url.href, run.userId, care)
               : process.env.CHROME_BRIDGE === "1"
                 ? bridgedBrowser(run.id)
-                : localBrowser(url.href, run.id),
+                : localBrowser(url.href, run.id, care),
         );
         patch({
           sessionId: browser.sessionId,
@@ -174,13 +208,31 @@ export async function billing(
           patch({ inputTokens, outputTokens, modelUsd });
         }
         patch({ modelUsed });
-        const lessons = opts.lessons === false ? [] : lessonsFor(chore);
-        const batch = lessons.some((l) => l.includes("Group independent"));
+        const preferences =
+          opts.lessons === false ? [] : feedbackLessons(chore);
+        const lessons =
+          opts.lessons === false ? [] : [...lessonsFor(chore), ...preferences];
+        const batch =
+          !preferences.includes("Read fields one by one.") &&
+          lessons.some(
+            (l) => l.includes("Group independent") || l === "Group safe fills.",
+          );
+        if (preferences.includes("Give detailed updates."))
+          await notify(
+            "I opened Bright Steps. I’ll check the details and wait for your approval.",
+          );
+        if (preferences.length)
+          await event(
+            "preference",
+            "I applied your saved feedback for this chore.",
+          );
         const look = () =>
-          observe({ name: "browser.observe", type: "tool" }, async () =>
-            browser!.look(),
+          observe(
+            { name: "browser.observe", type: "tool", captureOutput: !care },
+            async () => browser!.look(),
           );
         for (let i = 0; i < 24; i++) {
+          ensureActive();
           const page = await look();
           await event(
             "observe",
@@ -204,15 +256,26 @@ export async function billing(
             );
           if (
             page.controls.some((c) =>
-              /^(Confirm payment|Submit dispute)$/.test(c.label),
+              /^(Confirm payment|Submit dispute|Submit form|Confirm booking)$/.test(
+                c.label,
+              ),
             )
           ) {
-            const intent = review(page, chore);
+            ensureActive();
+            const intent = verifyReview(page);
             await event(
               "review",
-              payment
-                ? "I checked the $45 copay alone, with autopay off."
-                : "I checked the duplicate and the reason for disputing it.",
+              care
+                ? "I checked the " +
+                    (care.kind === "book"
+                      ? "appointment"
+                      : care.kind === "records"
+                        ? "records request"
+                        : "intake form") +
+                    " details and the $0 fee."
+                : payment
+                  ? "I checked the $45 copay alone, with autopay off."
+                  : "I checked the duplicate and the reason for disputing it.",
             );
             const a = await requestApproval(
               {
@@ -220,15 +283,20 @@ export async function billing(
                 payee: intent.payee,
                 amountUsd: intent.amountUsd,
                 action: intent.action,
-                reason: "Maya’s speech therapy",
+                reason: care
+                  ? serviceLabel(care.kind)
+                  : "Maya’s speech therapy",
+                careHash: care ? careHash(care) : undefined,
               },
               {
                 onAsk: () =>
                   event(
                     "asked",
-                    payment
-                      ? "I asked before paying."
-                      : "I asked before filing.",
+                    care
+                      ? "I asked before submitting anything."
+                      : payment
+                        ? "I asked before paying."
+                        : "I asked before filing.",
                   ),
               },
             );
@@ -245,7 +313,7 @@ export async function billing(
             const fresh = await look();
             let final;
             try {
-              final = review(fresh, chore);
+              final = verifyReview(fresh);
             } catch {
               update((db) =>
                 Object.assign(
@@ -257,7 +325,7 @@ export async function billing(
                 ),
               );
               throw Error(
-                "The approval no longer matches the page. I stopped. Shall I check the bill again?",
+                "The approval no longer matches the page. I stopped. Please start a new request.",
               );
             }
             if (
@@ -269,6 +337,12 @@ export async function billing(
               browser!.act({ ref: final.ref, operation: "click" }),
             );
             const proof = await look();
+            if (care) {
+              const summary = confirmCare(current(), proof);
+              await event("verified", summary);
+              patch({ status: "succeeded", summary });
+              return;
+            }
             const receipt = current().receipt;
             if (
               !receipt ||
@@ -303,8 +377,10 @@ export async function billing(
             batch,
             lessons,
             recordUsage,
+            care,
           );
           for (const a of actions) {
+            ensureActive();
             const c = page.controls.find((c) => c.ref === a.ref)!;
             await observe(
               { name: "browser." + a.operation, type: "tool" },
@@ -358,5 +434,9 @@ export async function billing(
   if (opts.lessons !== false) learnBilling(done);
   await notify(done.summary || done.error || "I stopped.");
   await flushTraces();
+  if (!process.env.KUEBIKO_EVAL)
+    await evaluateRun(done).catch(() =>
+      console.warn("Post-run evaluation unavailable"),
+    );
   return done;
 }

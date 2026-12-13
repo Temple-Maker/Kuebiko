@@ -22,6 +22,17 @@ export type Chore = {
 
 const portal = directory()[0].url;
 export const chores: Chore[] = [
+  ...["submit-form", "book-appointment"].map((id) => ({
+    id,
+    title:
+      id === "submit-form"
+        ? "Submit a clinic form"
+        : "Book a clinic appointment",
+    loginUrl: new URL("/clinic", portal).href,
+    startUrl: new URL("/clinic", portal).href,
+    task: "Use the saved clinic to prepare exactly the requested service. Fill only the sourced fields offered. Review all details before any submission. No add-ons or payments.",
+    successCheck: "Does the confirmation match the clinic’s saved reference?",
+  })),
   {
     id: pay,
     title: "Pay Maya’s speech therapy copay",

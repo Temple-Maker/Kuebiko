@@ -1,3 +1,5 @@
+import type { CareRequest } from "../care/types";
+import { isCareField } from "./browser";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,6 +13,7 @@ export function previewPath(runId: string) {
 export async function localBrowser(
   url: string,
   runId: string,
+  care?: CareRequest,
 ): Promise<Browser> {
   const browser = await chromium.launch({
     executablePath:
@@ -31,7 +34,9 @@ export async function localBrowser(
     page.setDefaultTimeout(8000);
     await page.route("**/*", (route) => {
       const u = new URL(route.request().url());
-      return u.origin === new URL(url).origin && u.pathname === "/portal"
+      return u.origin === new URL(url).origin &&
+        u.pathname === new URL(url).pathname &&
+        ["/portal", "/clinic"].includes(u.pathname)
         ? route.continue()
         : route.abort();
     });
@@ -63,7 +68,11 @@ export async function localBrowser(
       async act({ ref, operation }) {
         const target = page.locator(selector(ref));
         if (operation === "click") await target.click();
-        else
+        else if (isCareField(operation)) {
+          if (!care || new URL(url).pathname !== "/clinic")
+            throw Error("Missing request");
+          await target.fill(care[operation]);
+        } else
           await target.fill(operation === "reason" ? reason : demo[operation]);
       },
     };

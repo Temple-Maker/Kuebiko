@@ -1,3 +1,5 @@
+import { careChoices } from "../care/workflow";
+import type { CareRequest } from "../care/types";
 import { z } from "zod";
 import { generateText, Output } from "ai";
 import { model } from "../llm";
@@ -51,8 +53,9 @@ export async function plan(
   batch: boolean,
   lessons: string[],
   onUsage: (input: number, output: number) => void,
+  care?: CareRequest,
 ) {
-  const choices = candidates(page, chore);
+  const choices = care ? careChoices(page, care) : candidates(page, chore);
   if (!choices.length)
     throw Error("I couldn’t find a safe next step on the portal.");
   const primary = choices.filter(
@@ -72,15 +75,42 @@ export async function plan(
     prompt: JSON.stringify({
       goal: getChore(chore).task,
       lessons,
-      page,
-      choices: available.map((a, index) => ({ index, ...a })),
+      // The page also contains other appointments and a review button. Only
+      // show the model the choices allowed for this exact requested service.
+      page: care ? undefined : page,
+      choices: available.map((a, index) => {
+        if (!care) return { index, ...a };
+        const control = page.controls.find((c) => c.ref === a.ref)!;
+        return {
+          index,
+          operation: a.operation,
+          label: control.label,
+          type: control.type,
+        };
+      }),
     }),
     output: Output.object({
-      schema: z.object({ indexes: z.array(z.number().int()).min(1).max(8) }),
+      schema: z.object({
+        indexes: z
+          .array(
+            care
+              ? z
+                  .number()
+                  .int()
+                  .min(0)
+                  .max(available.length - 1)
+              : z.number().int(),
+          )
+          .min(1)
+          .max(8),
+      }),
     }),
   });
   onUsage(totalUsage.inputTokens ?? 0, totalUsage.outputTokens ?? 0);
-  return [...new Set(output.indexes)].map((i) => {
+  const indexes = [...new Set(output.indexes)];
+  return (
+    lessons.includes("Read fields one by one.") ? indexes.slice(0, 1) : indexes
+  ).map((i) => {
     if (!available[i]) throw Error("I stopped at an unknown browser action.");
     return available[i];
   });

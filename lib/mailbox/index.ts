@@ -1,0 +1,220 @@
+import { randomUUID } from "node:crypto";
+import { deliverDraft, inboxLetters, testInbox } from "../adapters/primitive";
+import {
+  changeMailbox,
+  mailbox,
+  sameInbox,
+  type Destination,
+  type Outcome,
+} from "./state";
+import { mailEvent } from "./trace";
+
+const ttl = 5 * 60_000;
+type Context = { by?: string; sentAt?: string };
+
+const statusText: Record<Outcome, string> = {
+  sending:
+    "I started the submission. Check the test inbox before trying again.",
+  local: "Saved in the local test inbox. No external email went out.",
+  delivered: "Primitive confirmed delivery to the test inbox.",
+  accepted: "Primitive accepted the email. Delivery is still unconfirmed.",
+  failed: "I couldn’t deliver that email. Check the test mailbox setup.",
+  unknown:
+    "I couldn’t verify delivery. Check the test inbox before creating another draft.",
+};
+
+function preview(text: string, length: number) {
+  const safe = text
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/(?:[a-z]+:\/\/|www\.)\S+/gi, "[link hidden]")
+    .replace(/\b(?:sk-|whsec_|prim_|Bearer )\S+/gi, "[hidden]")
+    .replace(/(?:\d[ -]*){13,19}/g, "[hidden]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return safe.length > length ? safe.slice(0, length) + "…" : safe;
+}
+
+async function inspect(dest: Destination, selector?: string) {
+  const letters = inboxLetters(dest);
+  const label =
+    dest.mode === "local" ? "Local test inbox" : "Primitive test inbox";
+  if (selector === undefined) {
+    await mailEvent("list", dest.mode, "ok");
+    if (!letters.length)
+      return label + " is empty. You can draft an email to yourself.";
+    const topics = letters
+      .slice(0, 4)
+      .map((m, i) => i + 1 + ". " + (preview(m.subject, 60) || "(no subject)"));
+    return `${label} · ${letters.length} total. ${topics.join(" ")} Say “read email 1” or ask by subject.`;
+  }
+  const letter = /^\d+$/.test(selector)
+    ? letters[Number(selector) - 1]
+    : letters.find((m) =>
+        m.subject.toLowerCase().includes(selector.toLowerCase()),
+      );
+  await mailEvent("read", dest.mode, letter ? "ok" : "missing");
+  if (!letter) return "I couldn’t find that message in the test inbox.";
+  const header = [
+    label,
+    letter.from,
+    letter.date.slice(0, 10),
+    preview(letter.subject, 80),
+  ];
+  return `${header.join(" · ")}\n“${preview(letter.body, 600)}”`;
+}
+
+function draftEmail(dest: Destination, channel: string, body: string) {
+  if (
+    !body ||
+    /^(?:to|cc|bcc|from)\b/i.test(body) ||
+    /@|https?:|www\.|[\p{Cc}\p{Cf}]|\b(?:sk-|whsec_|prim_|Bearer )|(?:\d[ -]*){13,19}/iu.test(
+      body,
+    ) ||
+    body.length > 400
+  )
+    return {
+      ok: false,
+      text: "I can draft up to 400 characters of synthetic text for the test inbox only. Leave out addresses, links, and private details.",
+    };
+  return changeMailbox((box) => {
+    if (box.draft && Date.now() < box.draft.createdAt + ttl)
+      return {
+        ok: false,
+        text: "There’s already a pending draft. Use “cancel email” before changing it.",
+      };
+    const id = randomUUID();
+    const subject = "Test note " + id.slice(0, 8);
+    box.draft = { ...dest, id, channel, createdAt: Date.now(), subject, body };
+    const label = dest.mode === "local" ? "Local only" : "Primitive";
+    return {
+      ok: true,
+      text: `${label} · To ${dest.address} · ${subject}\n“${body}”\nReply exactly “send email” within five minutes or “cancel email”.`,
+    };
+  });
+}
+
+async function confirm(dest: Destination, channel: string, sentAt?: string) {
+  const draft = changeMailbox((box) => {
+    const item = box.draft;
+    if (!item || item.channel !== channel) return;
+    const time = Date.now();
+    if (
+      !sameInbox(item, dest) ||
+      time < item.createdAt ||
+      time >= item.createdAt + ttl
+    ) {
+      delete box.draft;
+      return;
+    }
+    if (channel === "photon" || sentAt !== undefined) {
+      const sent = Date.parse(sentAt || "");
+      if (!(sent >= item.createdAt && sent <= time + 5000)) return;
+    }
+    // Claim before awaiting the network so concurrent or repeated replies lose.
+    delete box.draft;
+    box.last = { ...dest, id: item.id, status: "sending" };
+    return item;
+  });
+  if (!draft) {
+    await mailEvent("send", dest.mode, "blocked");
+    return "I couldn’t match that confirmation to a fresh draft here. Nothing sent.";
+  }
+  const result = await deliverDraft(draft).catch(() => "unknown" as const);
+  changeMailbox((box) => {
+    if (box.last?.id === draft.id) box.last.status = result;
+  });
+  await mailEvent("send", dest.mode, result);
+  return statusText[result];
+}
+
+export async function handleMailText(
+  text: string,
+  context: Context = {},
+): Promise<string | undefined> {
+  const request = text.trim();
+  if (!/\b(?:e-?mails?|inbox|mail)\b/i.test(request)) return;
+  const dest = testInbox();
+  if (!dest)
+    return "The managed test inbox isn’t configured. I haven’t sent anything.";
+  const channel = context.by ?? "web";
+  if (!["web", "photon"].includes(channel))
+    return "Use your paired phone or the test chat for email.";
+
+  if (request === "send email") return confirm(dest, channel, context.sentAt);
+  if (
+    /^(?:cancel|discard|delete) (?:the )?(?:email|mail)(?: draft)?[.!]?$/i.test(
+      request,
+    )
+  ) {
+    const removed = changeMailbox((box) => {
+      if (box.draft?.channel !== channel) return false;
+      delete box.draft;
+      return true;
+    });
+    await mailEvent("cancel", dest.mode, removed ? "ok" : "missing");
+    return removed
+      ? "I discarded the email draft."
+      : "No email draft is waiting here.";
+  }
+  if (/^(?:email|mail) status[.?]?$/i.test(request)) {
+    const { last, draft } = mailbox();
+    await mailEvent("status", dest.mode, "ok");
+    if (
+      draft?.channel === channel &&
+      sameInbox(draft, dest) &&
+      Date.now() < draft.createdAt + ttl
+    )
+      return (
+        "I have a pending draft for " + draft.address + ". “" + draft.body + "”"
+      );
+    return last && sameInbox(last, dest)
+      ? statusText[last.status]
+      : "No recent test email here.";
+  }
+
+  const prompt = request.replace(
+    /^(?:(?:can|could|would) you )?(?:please )?/i,
+    "",
+  );
+  const draft =
+    /^(?:draft|compose|write) (?:me )?(?:(?:an?|the) )?(?:e-?mail|mail)\b(?: to (?:the |my )?test inbox)?(?:\s+(saying|that says|with the text|asking|requesting)\b)?\s*:?\s*([\s\S]*)$/i.exec(
+      prompt,
+    );
+  if (draft) {
+    let body = draft[2].replace(/^["“](.+)["”]$/, "$1").trim();
+    if (!body)
+      return "What should it say? Try “draft an email saying Please confirm the visit.”";
+    if (
+      /^asking$/i.test(draft[1]) &&
+      /^(?:if|whether|when|where|what|how|why)\b/i.test(body)
+    )
+      body = "Could you let me know " + body.replace(/[?.!]+$/, "") + "?";
+    if (
+      /^requesting$/i.test(draft[1]) ||
+      (/^asking$/i.test(draft[1]) && /^for /i.test(body))
+    )
+      body =
+        "Could you please send " +
+        body.replace(/^for /i, "").replace(/[?.!]+$/, "") +
+        "?";
+    const reply = draftEmail(dest, channel, body);
+    await mailEvent("draft", dest.mode, reply.ok ? "ok" : "blocked");
+    return reply.text;
+  }
+
+  const open =
+    /^(?:open|read|show)(?: me)? (?:my |the )?(?:(latest|last|newest) )?(?:e-?mail|mail)(?: (?:number |#)?(\d+)| (?:about|titled|with subject) (.+?))?[.?!]?$/i.exec(
+      prompt,
+    );
+  if (open && (open[1] || open[2] || open[3]))
+    return inspect(dest, open[2] || open[3] || "1");
+  if (
+    /\binbox\b/i.test(prompt) ||
+    /^(?:(?:show|read|list|check|open) (?:me )?)?(?:my )?(?:latest |recent |new )?(?:e-?mails?|mail)[.?!]?$/i.test(
+      prompt,
+    ) ||
+    /^(?:do i have (?:any )?|any )(?:new )?e-?mails?[.?!]?$/i.test(prompt)
+  )
+    return inspect(dest);
+  return "I only send to the test inbox. Ask to read email 1 or draft an email. Only the exact words “send email” confirm a draft.";
+}

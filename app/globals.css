@@ -39,6 +39,7 @@ button:hover:not(:disabled) {
   background-color: #e6efe4;
 }
 button:focus-visible,
+a:focus-visible,
 summary:focus-visible,
 input:focus-visible {
   outline: 3px solid #dd692e;
@@ -118,6 +119,9 @@ nav button[aria-pressed="true"] {
   border: 1px solid #c6ccc0;
   border-radius: 20px;
   padding: 5px 14px;
+}
+.phone-limits {
+  display: none;
 }
 section {
   display: grid;
@@ -214,6 +218,7 @@ progress {
   flex: 1;
   padding: 32px max(6%, 24px) 10px;
   scrollbar-width: thin;
+  overflow-wrap: anywhere;
 }
 .thread {
   display: flex;
@@ -234,15 +239,20 @@ progress {
   margin: 8px 0 22px;
 }
 .prompts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
-  max-width: 550px;
+  max-width: 470px;
   margin: auto;
 }
+.prompts details {
+  grid-column: 1 / -1;
+  text-align: center;
+}
+.prompts summary {
+  padding: 10px 0;
+}
 .prompts button,
-.recap,
 .decide button,
 .preview button {
   padding: 9px 15px;
@@ -250,7 +260,23 @@ progress {
   border-radius: 24px;
   background: #fafbf7;
   font-size: 14px;
-  text-align: left;
+  min-height: 44px;
+}
+.prompts button {
+  font-weight: 500;
+}
+.prompts button:hover:not(:disabled) {
+  border-color: var(--green);
+}
+#suggestions,
+#feedback {
+  padding: 14px 0 4px;
+}
+#feedback p {
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+  margin: 0 0 10px;
 }
 .message {
   gap: 8px;
@@ -280,16 +306,73 @@ progress {
 }
 .working {
   font-size: 14px;
-  gap: 8px;
+  gap: 4px 12px;
   flex-wrap: wrap;
-  margin: 8px 0 0 38px;
-  color: var(--muted);
+  padding: 8px 14px;
+  margin-bottom: 8px;
+  border-radius: 15px;
+  background: #edf3e9;
 }
-.working button {
+.working > div {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.working span {
+  display: block;
+  color: var(--muted);
+  max-height: 4.5em;
+  overflow: auto;
+}
+.working button,
+.working a,
+.alert button,
+.shortcuts button {
+  padding: 8px 2px;
   text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--green);
+}
+.shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  align-items: center;
+  font-size: 14px;
+  padding: 0 6px;
+}
+.shortcuts button[aria-expanded="true"] {
+  font-weight: 600;
+}
+.shortcuts button:last-child {
+  margin-left: auto;
+}
+.sending {
+  color: var(--muted);
+  font-size: 14px;
+}
+.outcome {
+  background: #e7f2df;
+  border-radius: 15px;
+  padding: 12px 16px;
+  margin: 8px 0;
+}
+.outcome.failed {
+  background: #fceddf;
+}
+.status.running strong,
+.status.succeeded strong {
+  color: var(--green);
+}
+.status.failed strong,
+.status.waiting_approval strong,
+.problem {
+  color: #8a381e;
 }
 .composer {
   padding: 10px max(6%, 24px) 24px;
+  overflow-y: auto;
+  max-height: 65%;
 }
 .composer small {
   display: none;
@@ -311,8 +394,8 @@ form input {
 form button {
   border-radius: 50%;
   background: var(--green);
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   color: white;
   font-size: 24px;
 }
@@ -327,8 +410,7 @@ form button:hover:not(:disabled),
 .decide button + button {
   border-radius: 24px;
 }
-.decide,
-.recap {
+.decide {
   margin-bottom: 10px;
 }
 .facts {
@@ -361,8 +443,18 @@ li {
   padding: 3px 0;
 }
 .alert {
-  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
   background: #ffe5ca;
+  color: #6b331d;
+  font-size: 14px;
+}
+.composer .alert {
+  margin-bottom: 8px;
+  border-radius: 12px;
 }
 .preview {
   position: absolute;
@@ -399,13 +491,47 @@ li {
   .brand small {
     display: none;
   }
+  header > .demo {
+    display: none;
+  }
+  .phone-limits {
+    display: block;
+  }
+  .phone-limits button {
+    min-height: 40px;
+    padding: 6px 12px;
+    color: var(--green);
+  }
+  #limits {
+    width: min(300px, 92vw);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 18px;
+    color: var(--ink);
+    background: #fffefa;
+    box-shadow: 0 8px 28px #203f3620;
+  }
+  #limits::backdrop {
+    background: #203f3638;
+  }
+  #limits .limits {
+    border: 0;
+    padding: 0;
+    margin: 0;
+  }
+  #limits button {
+    margin-top: 10px;
+    background: #e6efe4;
+    border-radius: 20px;
+    width: 100%;
+  }
   nav {
     order: 3;
     width: 100%;
     justify-content: space-evenly;
   }
   nav button {
-    padding: 7px 12px;
+    padding: 10px 8px;
     font-size: 14px;
     flex: auto;
   }
@@ -448,16 +574,89 @@ li {
     display: block;
     text-align: center;
     margin-top: 6px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .prompts button {
-    padding: 9px 12px;
+    padding: 8px;
+    line-height: 1.35;
+  }
+  .shortcuts {
+    font-size: 13px;
+    justify-content: space-between;
+    gap: 0 6px;
+    padding: 0;
+  }
+  .shortcuts button:last-child:not(:only-child) {
+    margin-left: 0;
+  }
+  .shortcuts button {
+    min-height: 40px;
   }
   .working {
-    margin-left: 0;
+    gap: 2px 10px;
+    padding: 6px 10px;
+  }
+  .working > div {
+    flex-basis: 135px;
+  }
+  .decide button {
+    flex: 1;
+    padding: 8px 6px;
   }
   .facts {
     padding-bottom: 24px;
+  }
+}
+@media (max-height: 650px) {
+  .intro {
+    padding: 0;
+  }
+  .intro svg {
+    display: none;
+  }
+  .intro h1 {
+    font-size: 29px;
+    margin: 4px 0;
+  }
+  .intro p {
+    margin: 6px 0 12px;
+    font-size: 14px;
+  }
+  .thread {
+    padding-top: 10px;
+  }
+}
+@media (max-height: 530px) {
+  header {
+    padding: 4px 6px;
+    height: auto;
+    gap: 2px;
+    flex-wrap: nowrap;
+    justify-content: center;
+  }
+  .brand,
+  header > .demo,
+  .phone-limits span,
+  .composer small {
+    display: none;
+  }
+  .phone-limits button,
+  nav button {
+    font-size: 13px;
+    padding: 7px;
+  }
+  .phone-limits button {
+    text-transform: capitalize;
+  }
+  .composer {
+    padding: 4px 12px;
+  }
+  .working {
+    padding: 2px 10px;
+    margin-bottom: 4px;
+  }
+  .decide {
+    margin-bottom: 4px;
   }
 }
 
@@ -471,5 +670,22 @@ li {
   display: block;
   padding: 4px 0;
   text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.review-result {
+  border-left: 3px solid #799d84;
+  padding: 2px 0 2px 12px;
+  margin: 12px 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.review-result strong,
+.review-result a {
+  color: var(--green);
+}
+.review-result a {
+  display: inline-block;
+  padding: 6px 0;
   text-underline-offset: 3px;
 }

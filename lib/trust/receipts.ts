@@ -14,6 +14,7 @@ export function newScenario(userId = "me") {
   return update((db) => {
     if (db.runs.some((r) => r.userId === userId && !r.endedAt))
       return "Finish the current chore before starting a new demo.";
+    delete db.careDialog;
     db.scenarios[userId] = (db.scenarios[userId] ?? 0) + 1;
     return "The demo has a fresh statement. I kept your history, lessons and daily spending total.";
   });

@@ -1,7 +1,17 @@
+import { isCare } from "../care/types";
+import { careHash, approvalText, checkRequest } from "../care/workflow";
 // Single-use decisions. The same ledger lock covers the final budget check and reservation.
 import { config } from "../config";
 import { clinic, directory, dispute, pay } from "../accounts";
-import { read, update, id, now, type Approval, type DB } from "../store";
+import {
+  read,
+  update,
+  id,
+  now,
+  ledgerTime,
+  type Approval,
+  type DB,
+} from "../store";
 import { checkSpend, type PaymentRequest } from "./policy";
 import { notify } from "../adapters/notify";
 
@@ -11,6 +21,7 @@ export type ApprovalInput = {
   payee: string;
   amountUsd: number;
   reason: string;
+  careHash?: string;
 };
 const pacific = (at: string) =>
   new Date(at).toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
@@ -50,6 +61,17 @@ function denial(db: DB, request: ApprovalInput) {
     request.payee !== saved.name
   )
     return "That payee is not on your saved account.";
+  if (run.cancelRequested) return "I stopped at your request.";
+  if (isCare(run.choreId)) {
+    if (
+      !run.care ||
+      request.action !== run.care.kind ||
+      request.amountUsd !== 0 ||
+      request.careHash !== careHash(run.care)
+    )
+      return "The clinic request changed. Please check it again.";
+    return checkRequest(db, run.userId, run.choreId, run.care);
+  }
   const expected =
     run.choreId === pay
       ? 45
@@ -68,7 +90,7 @@ function denial(db: DB, request: ApprovalInput) {
     return "Your statement changed. Please start a new request.";
 }
 function expire(a: Approval) {
-  if (!a.used && Date.now() >= Date.parse(a.expiresAt))
+  if (!a.used && ledgerTime() >= Date.parse(a.expiresAt))
     Object.assign(a, { status: "expired", decidedAt: now() });
 }
 export function decide(
@@ -110,7 +132,7 @@ export function decide(
 
 export function consumeApproval(
   runId: string,
-  actual: PaymentRequest,
+  actual: PaymentRequest & { careHash?: string },
   approvalId?: string,
 ) {
   return update((db) => {
@@ -125,7 +147,9 @@ export function consumeApproval(
     expire(a);
     if (a.status !== "approved") return;
     const why =
-      a.payee !== actual.payee || a.amountUsd !== actual.amountUsd
+      a.payee !== actual.payee ||
+      a.amountUsd !== actual.amountUsd ||
+      a.careHash !== actual.careHash
         ? "The payment details changed."
         : denial(db, a);
     if (why) {
@@ -142,13 +166,15 @@ export async function requestApproval(
   input: ApprovalInput,
   opts: { waitMs?: number; pollMs?: number; onAsk?: () => Promise<void> } = {},
 ): Promise<Approval> {
-  const deadline =
-    Date.now() + (opts.waitMs ?? config.trust.approvalTimeoutSec * 1000);
+  const created = ledgerTime();
+  const duration = opts.waitMs ?? config.trust.approvalTimeoutSec * 1000;
+  const deadline = created + duration;
+  const waitUntil = performance.now() + duration;
   const approval: Approval = {
     ...input,
     id: id("apr"),
     status: "pending",
-    createdAt: now(),
+    createdAt: new Date(created).toISOString(),
     expiresAt: new Date(deadline).toISOString(),
   };
   const run = update((db) => {
@@ -166,8 +192,9 @@ export async function requestApproval(
   });
   if (approval.status === "denied") return approval;
   await opts.onAsk?.();
-  const ask =
-    input.amountUsd === 0
+  const ask = run?.care
+    ? approvalText(run.care)
+    : input.amountUsd === 0
       ? "File the duplicate dispute with " + input.payee + "? No payment."
       : "Pay $" +
         input.amountUsd.toFixed(2) +
@@ -179,13 +206,16 @@ export async function requestApproval(
   await notify(
     ask + " Reply yes or no. Watch live " + (run?.viewerUrl || config.appUrl),
   );
-  while (Date.now() < deadline) {
+  while (performance.now() < waitUntil) {
     const a = read().approvals.find((x) => x.id === approval.id)!;
     if (a.status !== "pending") return a;
     await new Promise((r) =>
       setTimeout(
         r,
-        Math.min(opts.pollMs ?? 250, Math.max(1, deadline - Date.now())),
+        Math.min(
+          opts.pollMs ?? 250,
+          Math.max(1, waitUntil - performance.now()),
+        ),
       ),
     );
   }

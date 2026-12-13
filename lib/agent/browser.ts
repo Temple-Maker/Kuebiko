@@ -1,3 +1,4 @@
+import type { CareRequest } from "../care/types";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { config } from "../config";
@@ -14,9 +15,14 @@ export type Control = {
   filled: boolean;
 };
 export type Observation = { text: string; controls: Control[] };
+export const careFields = ["child", "parent", "detail"] as const;
+export type CareField = (typeof careFields)[number];
+export function isCareField(key: string): key is CareField {
+  return careFields.some((k) => k === key);
+}
 export type Action = {
   ref: string;
-  operation: "click" | VaultField | "reason";
+  operation: "click" | VaultField | CareField | "reason";
 };
 export type Browser = {
   viewerUrl: string;
@@ -88,6 +94,7 @@ async function provision(url: string, userId: string) {
 export async function cloudBrowser(
   url: string,
   userId: string,
+  care?: CareRequest,
 ): Promise<Browser> {
   if (new URL(url).protocol !== "https:")
     throw Error("Set APP_URL to a public HTTPS portal for Notte.");
@@ -128,6 +135,18 @@ export async function cloudBrowser(
       },
       async act({ ref, operation }) {
         const target = selector(ref);
+        if (isCareField(operation)) {
+          if (!care || new URL(url).pathname !== "/clinic")
+            throw Error("Missing request");
+          const result = await sessions.execute(sid, {
+            type: "fill",
+            selector: target,
+            value: care[operation],
+          });
+          if (!result.success)
+            throw Error("I couldn't enter one of the form fields.");
+          return;
+        }
         if (operation !== "click" && operation !== "reason") {
           // The named field is resolved server side by the attached Notte vault.
           const { stdout } = await command(

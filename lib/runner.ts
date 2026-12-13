@@ -1,3 +1,4 @@
+import { isCare, type CareRequest } from "./care/types";
 import { spawn } from "node:child_process";
 import { runChore } from "./agent/run";
 import { reserve, mode } from "./agent/billing";
@@ -9,14 +10,15 @@ export async function startRunInBackground(
   choreId: string,
   userId = "me",
   request?: string,
+  care?: CareRequest,
 ): Promise<Run> {
-  if (!therapy(choreId)) {
+  if (!therapy(choreId) && !isCare(choreId)) {
     if (choreId !== "pay-electric-bill") throw Error("Unknown chore");
     return new Promise((resolve, reject) => {
       runChore(choreId, { userId, onStart: resolve }).catch(reject);
     });
   }
-  const run = reserve(choreId, { userId, request });
+  const run = reserve(choreId, { userId, request, care });
   const isolated =
     process.env.USE_SMOL === "1" ||
     (mode() === "notte" && process.env.USE_SMOL !== "0");
@@ -34,10 +36,10 @@ export async function startRunInBackground(
     const changed = update((db) => {
       const item = db.runs.find((r) => r.id === run.id);
       if (item && !item.endedAt) {
-        if (item.receipt)
+        if (item.receipt || item.careReceipt)
           message =
             "The portal recorded " +
-            item.receipt.ref +
+            (item.receipt || item.careReceipt)!.ref +
             ". Please check it before trying again.";
         for (const a of db.approvals)
           if (a.runId === item.id && !a.used) a.status = "expired";

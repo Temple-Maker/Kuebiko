@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { config } from "@/lib/config";
 import { now, read, update } from "@/lib/store";
 import { clinic, pay } from "@/lib/accounts";
@@ -160,4 +160,31 @@ it("prevents second submission even if the worker crashed after paying", async (
   reserve(pay, {});
   const { spentTodayUsd } = await import("@/lib/trust/approvals");
   expect(spentTodayUsd()).toBe(45);
+});
+
+it("uses the shared clock for decisions despite VM clock skew", async () => {
+  const real = Date.now.bind(Date);
+  vi.stubEnv("KUEBIKO_SHARED_CLOCK", "1");
+  const fake = vi.spyOn(Date, "now").mockImplementation(() => real() + 1200);
+  try {
+    const pending = ask();
+    const created = read().approvals[0].createdAt;
+    const stamp = new Date(real()).toISOString();
+    expect(Date.parse(created)).toBeLessThanOrEqual(Date.parse(stamp));
+    expect(decide(read().approvals[0].id, true, "photon", stamp)?.status).toBe(
+      "approved",
+    );
+    await pending;
+    fake.mockImplementation(() => real() - 1350);
+    const used = consumeApproval("r1", intent);
+    expect(Date.parse(used!.usedAt!)).toBeGreaterThanOrEqual(
+      Date.parse(created),
+    );
+    expect(
+      fs.readdirSync(config.dataDir).some((e) => e.startsWith(".time-")),
+    ).toBe(false);
+  } finally {
+    fake.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });

@@ -1,3 +1,5 @@
+import { scheduled } from "@/lib/care/dialog";
+import { activityReview } from "@/lib/agent/feedback";
 import { read } from "@/lib/store";
 import { config } from "@/lib/config";
 import { spentTodayUsd } from "@/lib/trust/approvals";
@@ -18,6 +20,7 @@ export async function GET() {
             status,
             startedAt,
             summary,
+            traceId,
             error,
             choreId,
             receipt,
@@ -38,6 +41,10 @@ export async function GET() {
             receipt,
             mode,
             modelUsd,
+            review:
+              status === "succeeded" || status === "failed"
+                ? activityReview({ id, traceId })
+                : undefined,
             eventCount: steps.length,
             viewerUrl:
               status === "running" || status === "waiting_approval"
@@ -51,6 +58,7 @@ export async function GET() {
           }),
         ),
       family: db.families.me,
+      appointments: scheduled(db),
       messages: db.messages.filter((m) => m.channel !== "email").slice(-60),
       limits: {
         single: config.trust.maxPerPaymentUsd,
@@ -59,7 +67,7 @@ export async function GET() {
       },
       photon:
         !config.photon.mock && !!(config.photon.spaceId || db.photonSpace),
-      lessons: db.lessons.slice(-3).map((l) => l.text),
+      lessons: [...new Set(db.lessons.slice(-3).map((l) => l.text))],
     },
     { headers: { "Cache-Control": "no-store" } },
   );
