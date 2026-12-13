@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-13",
+  "scope": "Paired physical iMessage, controlled test clinic, synthetic appointment",
+  "phoneCheck": {
+    "task": "book",
+    "webhookEnabled": true,
+    "choicePending": false,
+    "status": "verified",
+    "phone": "verified",
+    "trace": true,
+    "evaluation": true
+  },
+  "worker": "smol",
+  "browser": "notte",
+  "traceProvider": "traceroot",
+  "events": 27,
+  "pageReads": 11,
+  "browserCommits": 1,
+  "estimatedModelUsd": 0.0017475,
+  "primitiveUsedInBooking": false,
+  "separatePrimitiveCheck": {
+    "sentFixtures": 12,
+    "webhookResponses200": 12,
+    "inboxMatched": 12,
+    "ledgerMatched": 12,
+    "currentFacts": 9,
+    "trapExcluded": true,
+    "alreadySeeded": true
+  },
+  "privacy": "Recheck locally with the original private store. Public results omit the conversation, contact details, receipt, trace identifiers and browser links."
+}

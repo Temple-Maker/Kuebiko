@@ -38,6 +38,9 @@ export type Run = {
   modelUsd?: number;
   mode?: "notte" | "chrome";
   care?: CareRequest;
+  // Private delivery evidence. Never include in model prompts, Activity or reports.
+  photonRequestIds?: string[];
+  worker?: "smol" | "host";
   careReceipt?: CareReceipt;
   cancelRequested?: boolean;
   trap?: string;
@@ -69,6 +72,7 @@ export type Approval = {
   reason: string;
   status: "pending" | "approved" | "denied" | "expired";
   decidedBy?: string;
+  photonReplyId?: string;
   createdAt: string;
   careHash?: string;
   decidedAt?: string;
@@ -91,6 +95,9 @@ export type Message = {
   from?: string;
   at: string;
   mocked?: boolean;
+  providerId?: string;
+  replyTo?: string;
+  notification?: { runId: string; purpose: "approval" | "result" };
   failed?: boolean;
 };
 export type DB = {

@@ -21,6 +21,7 @@
     "seed": "tsx --env-file-if-exists=.env scripts/seed.ts",
     "photon": "tsx --env-file-if-exists=.env scripts/photon-hook.ts",
     "smoke:chat": "tsx --env-file-if-exists=.env scripts/smoke-chat.ts",
+    "verify:phone": "tsx --env-file-if-exists=.env scripts/verify-phone.ts",
     "test:pilot": "tsx --env-file-if-exists=.env scripts/pilot.ts"
   },
   "dependencies": {

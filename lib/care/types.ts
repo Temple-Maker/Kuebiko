@@ -17,6 +17,7 @@ export type CareReceipt = {
 export type CareDialog = {
   id: string;
   at: string;
+  photonRequestIds?: string[];
   stage: "task" | "which" | "details" | "slot";
   kind?: CareRequest["kind"];
   slots?: VisitSlot[];

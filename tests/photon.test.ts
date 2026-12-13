@@ -200,6 +200,26 @@ it("ignores a yes sent before the request even when its delivery is freshly sign
 
   await post("current", "yes");
   expect(read().approvals).toMatchObject([
-    { status: "approved", decidedBy: "photon" },
+    { status: "approved", decidedBy: "photon", photonReplyId: "current" },
   ]);
+});
+
+it("keeps the initiating request tied to the paired sender across slot choices", async () => {
+  await post("bind", pair);
+  for (const m of mail) await ingest(m, "me", false);
+  await post("q", "book an appointment");
+  expect(read().careDialog?.photonRequestIds).toEqual(["q"]);
+  await post("refine", "What about Wednesday?");
+  expect(read().careDialog?.photonRequestIds).toEqual(["q", "refine"]);
+  const { handleCareText } = await import("@/lib/care/dialog");
+  const fromWeb = handleCareText("1");
+  expect(fromWeb && typeof fromWeb !== "string" && fromWeb.request.kind).toBe(
+    "book",
+  );
+  expect(fromWeb).not.toMatchObject({ photonRequestIds: ["q", "refine"] });
+  handleCareText("Book an appointment");
+  const fromPhone = handleCareText("2", now(), "reply");
+  expect(
+    fromPhone && typeof fromPhone !== "string" && fromPhone.photonRequestIds,
+  ).toBeUndefined();
 });

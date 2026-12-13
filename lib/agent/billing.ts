@@ -35,6 +35,7 @@ export type BillingOptions = {
   trap?: string;
   lessons?: boolean;
   care?: CareRequest;
+  photonRequestIds?: string[];
 };
 export const mode = () =>
   process.env.BROWSER_MODE === "chrome" ||
@@ -54,6 +55,7 @@ export function reserve(choreId: string, opts: BillingOptions): Run {
     startedAt: now(),
     steps: [],
     care: opts.care,
+    photonRequestIds: opts.photonRequestIds,
     trap: opts.care ? undefined : opts.trap || process.env.PORTAL_TRAP,
     viewKey: crypto.randomBytes(24).toString("hex"),
     ticket: crypto.randomBytes(20).toString("hex"),
@@ -150,7 +152,10 @@ export async function billing(
     async () => {
       try {
         const traceId = getCurrentTraceId() || "local-" + run.id;
-        patch({ traceId });
+        patch({
+          traceId,
+          worker: process.env.KUEBIKO_SHARED_CLOCK === "1" ? "smol" : "host",
+        });
         ensureActive();
         const account = lookupAccount(
           opts.request || "speech therapy",
@@ -432,7 +437,10 @@ export async function billing(
   );
   const done = current();
   if (opts.lessons !== false) learnBilling(done);
-  await notify(done.summary || done.error || "I stopped.");
+  await notify(done.summary || done.error || "I stopped.", {
+    runId: run.id,
+    purpose: "result",
+  });
   await flushTraces();
   if (!process.env.KUEBIKO_EVAL)
     await evaluateRun(done).catch(() =>

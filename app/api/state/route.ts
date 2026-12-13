@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { scheduled } from "@/lib/care/dialog";
 import { activityReview } from "@/lib/agent/feedback";
 import { read } from "@/lib/store";
@@ -59,7 +60,18 @@ export async function GET() {
         ),
       family: db.families.me,
       appointments: scheduled(db),
-      messages: db.messages.filter((m) => m.channel !== "email").slice(-60),
+      messages: db.messages
+        .filter((m) => m.channel !== "email")
+        .slice(-60)
+        .map(({ id, channel, direction, at, text, mocked, failed }) => ({
+          id: createHash("sha256").update(id).digest("hex").slice(0, 24),
+          channel,
+          direction,
+          at,
+          text,
+          mocked,
+          failed,
+        })),
       limits: {
         single: config.trust.maxPerPaymentUsd,
         daily: config.trust.maxDailyUsd,

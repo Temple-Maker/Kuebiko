@@ -119,7 +119,7 @@ function matchesReceipt(run: Run) {
   );
 }
 
-function assess(run: Run, decisions: Approval[]) {
+export function assess(run: Run, decisions: Approval[]) {
   const sequence = events(run).join("/");
   const approvalVerified =
     decisions.length === 1 &&

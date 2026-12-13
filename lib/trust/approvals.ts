@@ -10,6 +10,7 @@ import {
   now,
   ledgerTime,
   type Approval,
+  type Run,
   type DB,
 } from "../store";
 import { checkSpend, type PaymentRequest } from "./policy";
@@ -98,6 +99,7 @@ export function decide(
   approve: boolean,
   by: string,
   sentAt?: string,
+  photonReplyId?: string,
 ) {
   return update((db) => {
     if (
@@ -124,6 +126,7 @@ export function decide(
       Object.assign(a, {
         status: approve ? "approved" : "denied",
         decidedBy: by,
+        photonReplyId: by === "photon" ? photonReplyId : undefined,
         decidedAt: now(),
       });
     return a;
@@ -162,6 +165,23 @@ export function consumeApproval(
   });
 }
 
+export function approvalPrompt(input: ApprovalInput, run: Run | undefined) {
+  const ask = run?.care
+    ? approvalText(run.care)
+    : input.amountUsd === 0
+      ? "File the duplicate dispute with " + input.payee + "? No payment."
+      : "Pay $" +
+        input.amountUsd.toFixed(2) +
+        " to " +
+        input.payee +
+        (run?.choreId === pay
+          ? " on the card ending in 4242? Autopay stays off."
+          : "?");
+  return (
+    ask + " Reply yes or no. Watch live " + (run?.viewerUrl || config.appUrl)
+  );
+}
+
 export async function requestApproval(
   input: ApprovalInput,
   opts: { waitMs?: number; pollMs?: number; onAsk?: () => Promise<void> } = {},
@@ -192,20 +212,10 @@ export async function requestApproval(
   });
   if (approval.status === "denied") return approval;
   await opts.onAsk?.();
-  const ask = run?.care
-    ? approvalText(run.care)
-    : input.amountUsd === 0
-      ? "File the duplicate dispute with " + input.payee + "? No payment."
-      : "Pay $" +
-        input.amountUsd.toFixed(2) +
-        " to " +
-        input.payee +
-        (run?.choreId === pay
-          ? " on the card ending in 4242? Autopay stays off."
-          : "?");
-  await notify(
-    ask + " Reply yes or no. Watch live " + (run?.viewerUrl || config.appUrl),
-  );
+  await notify(approvalPrompt(input, run), {
+    runId: input.runId,
+    purpose: "approval",
+  });
   while (performance.now() < waitUntil) {
     const a = read().approvals.find((x) => x.id === approval.id)!;
     if (a.status !== "pending") return a;

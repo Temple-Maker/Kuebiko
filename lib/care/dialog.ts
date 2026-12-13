@@ -5,7 +5,8 @@ import { lookupAccount } from "../accounts";
 import { availableSlots, validNotes } from "./clinic";
 import type { CareDialog, CareRequest, VisitSlot } from "./types";
 
-export type CareReply = string | { request: CareRequest } | undefined;
+export type CareReply =
+  string | { request: CareRequest; photonRequestIds?: string[] } | undefined;
 const DAY =
   /\b(mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/i;
 const DATE =
@@ -37,6 +38,7 @@ function clear(dialog: CareDialog) {
 function profile(
   kind: CareRequest["kind"],
   detail: string,
+  photonRequestIds: string[] | undefined,
   slot?: VisitSlot,
 ): CareReply {
   const src = read().families.me?.facts.people;
@@ -44,6 +46,7 @@ function profile(
   if (!names || !lookupAccount("Bright Steps"))
     return "I need the family’s welcome email before I can complete a clinic request.";
   return {
+    photonRequestIds,
     request: {
       kind,
       parent: names[1],
@@ -57,12 +60,17 @@ function profile(
 
 const busy =
   "I’m still working on a request. Text status or stop before starting another.";
-function describeSlots(slots: VisitSlot[], offset = 0) {
+function describeSlots(
+  slots: VisitSlot[],
+  photonRequestIds: string[] | undefined,
+  offset = 0,
+) {
   if (!slots.length) {
-    if (!remember("slot", { slots: [], offset: 0 })) return busy;
+    if (!remember("slot", { slots: [], offset: 0, photonRequestIds }))
+      return busy;
     return "No Bright Steps openings match that time in the next seven weekdays. Try another day or ask for available times.";
   }
-  if (!remember("slot", { slots, offset })) return busy;
+  if (!remember("slot", { slots, offset, photonRequestIds })) return busy;
   const page = slots.slice(offset, offset + 4);
   return (
     "Which Bright Steps visit works for Maya? Times are Pacific.\n" +
@@ -130,9 +138,12 @@ const details = (kind: CareRequest["kind"]) =>
     : "Which records should I request for Maya from Bright Steps? Reply with a short description, or skip for “Most recent speech therapy visit”.";
 const which =
   "Which Bright Steps form for Maya? Reply 1 for new patient intake, 2 to request records, or cancel.";
-function pickForm(kind: CareRequest["kind"] | undefined) {
-  if (!kind) return remember("which") ? which : busy;
-  return remember("details", { kind }) ? details(kind) : busy;
+function pickForm(
+  kind: CareRequest["kind"] | undefined,
+  photonRequestIds: string[] | undefined,
+) {
+  if (!kind) return remember("which", { photonRequestIds }) ? which : busy;
+  return remember("details", { kind, photonRequestIds }) ? details(kind) : busy;
 }
 
 export function scheduled(db: DB) {
@@ -157,10 +168,23 @@ export function scheduled(db: DB) {
         ").",
     );
 }
-export function handleCareText(raw: string, sentAt?: string): CareReply {
+export function handleCareText(
+  raw: string,
+  sentAt?: string,
+  photonId?: string,
+): CareReply {
   const text = raw.trim();
   const db = read();
   const pending = db.careDialog;
+  // Any web step breaks the all-phone chain. Never attribute a web selection
+  // to the account merely because its approval was delivered to the phone.
+  const initial = photonId ? [photonId] : undefined;
+  const continued =
+    photonId &&
+    pending?.photonRequestIds &&
+    pending.photonRequestIds.length < 24
+      ? [...pending.photonRequestIds, photonId]
+      : undefined;
   if (
     /^(?:my |show (?:my )?|list (?:my )?)?(?:appointments|bookings|scheduled visits)[?.!]?$/i.test(
       text,
@@ -236,11 +260,12 @@ export function handleCareText(raw: string, sentAt?: string): CareReply {
   }
   const chooseTask =
     "Which should I handle first, the form or the appointment?";
-  if (form && booking) return remember("task") ? chooseTask : busy;
-  if (form) return pickForm(known(text));
+  if (form && booking)
+    return remember("task", { photonRequestIds: initial }) ? chooseTask : busy;
+  if (form) return pickForm(known(text), initial);
   if (booking) {
     const { candidates } = dates(text, availableSlots(db));
-    return describeSlots(candidates);
+    return describeSlots(candidates, initial);
   }
   if (!pending) return;
   if (/^cancel|^stop|^never mind|^nevermind|^no[.!]?$/i.test(text)) {
@@ -253,13 +278,13 @@ export function handleCareText(raw: string, sentAt?: string): CareReply {
     );
   if (pending.stage === "task") {
     if (/^(?:the )?(?:appointment|booking|visit)(?: first)?[.!?]?$/i.test(text))
-      return describeSlots(availableSlots(db));
+      return describeSlots(availableSlots(db), continued);
     if (
       /^(?:the )?(?:form|intake|records|paperwork)(?: first)?[.!?]?$/i.test(
         text,
       )
     )
-      return pickForm(known(text));
+      return pickForm(known(text), continued);
     return question ? undefined : chooseTask;
   }
   if (question && pending.stage !== "slot") return;
@@ -268,7 +293,7 @@ export function handleCareText(raw: string, sentAt?: string): CareReply {
       known(text) ||
       ({ 1: "intake", 2: "records" } as const)[Number(choice(text)) as 1 | 2];
     if (!kind) return which;
-    return pickForm(kind);
+    return pickForm(kind, continued);
   }
   if (pending.stage === "details" && pending.kind) {
     if (
@@ -283,13 +308,14 @@ export function handleCareText(raw: string, sentAt?: string): CareReply {
         ? "Speech therapy intake"
         : "Most recent speech therapy visit"
       : text;
-    return profile(pending.kind, detail);
+    return profile(pending.kind, detail, continued);
   }
   if (pending.stage === "slot" && pending.slots) {
     const offset = pending.offset ?? 0;
     if (/^(more|next|other times)$/i.test(text))
       return describeSlots(
         pending.slots,
+        continued,
         offset + 4 < pending.slots.length ? offset + 4 : 0,
       );
     const index = choice(text);
@@ -314,11 +340,11 @@ export function handleCareText(raw: string, sentAt?: string): CareReply {
           : undefined;
     if (!selected)
       return specific
-        ? describeSlots(candidates)
+        ? describeSlots(candidates, continued)
         : "Choose one of the listed numbers, ask for another day, or reply cancel.";
     if (!clear(pending)) return "That request changed. Please start again.";
     if (!fresh.some((s) => s.start === selected.start))
-      return "That time was just taken. " + describeSlots(fresh);
-    return profile("book", "Speech therapy visit", selected);
+      return "That time was just taken. " + describeSlots(fresh, continued);
+    return profile("book", "Speech therapy visit", continued, selected);
   }
 }

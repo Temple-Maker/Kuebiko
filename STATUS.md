@@ -61,3 +61,7 @@ The real Photon conversation paired and delivered its initial reply. The VM also
 ## 12:47 · Setup and public checks
 
 Verified the public main commit, clinic evidence, documentation links and all 36 replay selections on desktop and mobile. The Mac setup helper reads a separate Primitive API key with terminal echo disabled. Six isolated checks covered saving into empty or absent entries, invalid input, duplicate definitions, existing values and missing prerequisites. No provider calls or messages. The paired service is still online and requires the host and tunnel. Live email remains local until the dedicated key is supplied and the service is reloaded.
+
+## 13:04 · Live phone and mail checks
+
+The paired phone completed a $0 booking in the test clinic. Provider records, the human decision, one receipt, a smol worker, Notte browser actions and the uploaded traceroot evaluation matched. The tester confirmed receipt and appointment history on the device. Primitive went live separately after this booking. Its 12 managed test emails matched 12 signed deliveries and the 12 existing ledger IDs. Nine facts remained and the trap stayed out of the record. The new confirmation draft requires a separate email approval. No third-party destination was used. Next are the live source check and opt-in personal tasks.

@@ -74,3 +74,9 @@ TRACEROOT_ENABLED=false PHOTON_MOCK=1 PRIMITIVE_MOCK=1 FAMILY_OFFLINE=1 \
 ```
 
 These tests use temporary storage and simulate Primitive responses, including delivery failures and timeouts. They do not establish that a live workspace is configured. When tracing is enabled, the [mailbox spans](lib/mailbox/trace.ts) record the operation, mode and outcome. Message content, addresses, credentials and raw provider responses are excluded from these spans.
+
+## Check the original messages
+
+Set `PRIMITIVE_ENDPOINT_ID` to the dedicated endpoint identifier when endpoints share a signing secret. The receiver checks the identifier inside the signed event. For a fresh managed test inbox, run `npm run seed -- --primitive` once, then allow time for the inbound webhooks. Use `DATA_DIR=.data node --import tsx scripts/verify-fixtures.ts` to compare the 12 messages with the saved family record. The checker reads local state only. An earlier local seed can already have created the facts.
+
+For the latest verified clinic booking, ask “Email my booking confirmation”. Florence previews a copy containing the time and reference, omitting names and notes. Review and reply `send email` within five minutes from the same channel. A new booking, changed receipt or different scenario invalidates the preview. The mailbox events share the booking session ID in traceroot. Use “email status” to distinguish a signed inbox match from a provider delivery report.

@@ -16,6 +16,7 @@ One paired iMessage conversation and the protected web app share one synthetic B
 | “Fill out a form” | Reply `1` for intake or `2` for a records request. Add a brief fictional note or say `skip`. Check the preview. A `yes` submits it once. Ask for “My forms” to check the reference. |
 | “Book an appointment Friday” | Ask for “afternoon”, choose an offered number or say “more”. Review the exact Pacific time and $0 fee. After approval ask for “My appointments”. The booked time disappears from availability. |
 | “What’s in my inbox?” | Try “Read email 1” or “Draft an email asking when the next visit is available.” Check the delivery label. Only `send email` from the same channel confirms a draft. [Email setup and checks](EMAIL.md). |
+| “Email my booking confirmation” | Review the latest verified appointment time and reference. Reply `send email` within five minutes on the same channel to deliver a copy to the dedicated inbox. |
 | “What did you do?” | Compare the answer with **Activity**, including the decision, reference, trace match and evaluation status. |
 | “Feedback: group safe fills” | On another booking, ask “How did you improve?” Compare page reads. “Read fields one by one” restores individual checks. [Feedback details](FEEDBACK.md). |
 
@@ -99,7 +100,9 @@ Both cloud traces contain one commit. Readback exposed a timestamp ordering issu
 
 ### Clinic pilot
 
-[Four cloud runs](evals/pilot.json) used a fresh family, signed Photon webhook fixtures, simulated approvals, smol guests, GPT-5.4 mini and real Notte browsers. Each of the four remote traces showed review, request, approval, exactly one commit and a verified clinic reference. Each outcome evaluation and one feedback evaluation were acknowledged by traceroot. The records trace needed a second read while indexing. The phone’s initial pairing and delivered reply were checked separately.
+[Four cloud runs](evals/pilot.json) used a fresh family, signed Photon webhook fixtures, simulated approvals, smol guests, GPT-5.4 mini and real Notte browsers. Each of the four remote traces showed review, request, approval, exactly one commit and a verified clinic reference. Each outcome evaluation and one feedback evaluation were acknowledged by traceroot. The records trace needed a second read while indexing. The [separate physical phone check](evals/phone.json) matched a human-approved appointment to the paired Photon conversation, one clinic receipt, a smol run, a Notte trace and its uploaded evaluation. Run `npm run verify:phone -- book` against the private ledger to check the latest appointment in the current scenario. Replace `book` with `form`, `pay` or `dispute` to check another task. A pending choice or a fresh scenario cannot borrow an earlier success.
+
+Primitive went live **after** that appointment. All 12 synthetic messages made a round trip through the managed mailbox and signed webhook. They matched the existing seed ledger. Nine facts remained, including the rescheduled visit, and the suspicious message stayed out. [Run the inbox checks](EMAIL.md).
 
 | Workflow | Reference | Planner page reads | Model calls | Estimated planner cost |
 | --- | --- | ---: | ---: | ---: |
@@ -169,6 +172,6 @@ The browser eval commands replace their corresponding JSON reports. They isolate
 
 ## Scope and credits
 
-This is a single-household controlled pilot. It stores synthetic state in an ignored JSON file. Its answers cover the seeded record categories, and its browser tools are constrained to this portal. The signed phone pairing and initial reply were verified. Full payment rehearsals described above used web chat. Live Primitive ingestion, the original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
+This is a single-household controlled pilot. It stores synthetic state in an ignored JSON file. Its answers cover the seeded record categories, and its browser tools are constrained to this portal. A physical phone booking was verified. Full payment rehearsals described above used web chat. The original ParaBank example and hosted detector creation remain unverified. A dependency audit reported 12 moderate and two high findings in traceroot’s OpenTelemetry dependency tree. The proposed automatic fix would downgrade traceroot across breaking versions, so the tested lockfile is retained.
 
 Built from [Notte’s hackathon boilerplate at 2ad430b](https://github.com/nottelabs/hackathon-boilerplate/tree/2ad430b26a49a95faddb28996c7b764a246e1c4a). Kuebiko retains the workspace’s [Apache 2.0 license](LICENSE). The copied starter revision had no separate license file.

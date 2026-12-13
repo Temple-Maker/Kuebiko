@@ -8,21 +8,23 @@ export type Destination = { mode: "local" | "primitive"; address: string };
 export type Draft = Destination & {
   id: string;
   channel: string;
+  sourceRunId?: string;
   createdAt: number;
   body: string;
   subject: string;
 };
 export type Outcome =
-  | "sending"
-  | "local"
-  | "accepted"
-  | "delivered"
-  | "failed"
-  | "unknown";
+  "sending" | "local" | "accepted" | "delivered" | "failed" | "unknown";
 type Mailbox = {
   inbox: (Mail & Destination)[];
   draft?: Draft;
-  last?: Destination & { id: string; status: Outcome };
+  last?: Destination & {
+    id: string;
+    status: Outcome;
+    sourceRunId?: string;
+    digest?: string;
+    received?: boolean;
+  };
 };
 
 const filename = () => path.join(config.dataDir, "mailbox.json");

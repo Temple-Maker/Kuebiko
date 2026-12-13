@@ -7,13 +7,21 @@ export async function mailEvent(
   action: "receive" | "list" | "read" | "draft" | "cancel" | "send" | "status",
   mode: Destination["mode"],
   outcome: Outcome | "ok" | "ignored" | "blocked" | "duplicate" | "missing",
+  sessionId?: string,
 ) {
   try {
     initTracing();
-    await observe({ name: "mailbox." + action, type: "tool" }, () => ({
-      mode,
-      outcome,
-    }));
+    await observe(
+      {
+        name: "mailbox." + action,
+        type: "tool",
+        ...(sessionId ? { sessionId } : {}),
+      },
+      () => ({
+        mode,
+        outcome,
+      }),
+    );
   } catch {
     // A telemetry outage must not change a delivery result or cause a retry.
   }

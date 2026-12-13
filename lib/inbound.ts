@@ -15,10 +15,11 @@ import { startRunInBackground } from "./runner";
 export async function handleInboundText(
   text: string,
   by: string,
-  context: { sentAt?: string; approvalId?: string } = {},
+  context: { sentAt?: string; approvalId?: string; photonId?: string } = {},
 ): Promise<string> {
   recoverExpiredRuns();
   text = text.trim();
+  const photonId = by === "photon" ? context.photonId : undefined;
   if (/^start new demo$/i.test(text)) return newScenario();
   if (/^(?:help|hello|hi|what can you do)[!?.]*$/i.test(text))
     return "I can help with Maya’s Bright Steps visits, forms and copays. Try “Book an appointment”, “Fill out a form”, “What do I owe?” or “What’s in my inbox?” I’ll show details and wait for approval before submitting.";
@@ -122,7 +123,13 @@ export async function handleInboundText(
     );
     if (pending.length !== 1)
       return "There’s no single request waiting for that reply.";
-    const a = decide(pending[0].id, reply.approve, by, context.sentAt);
+    const a = decide(
+      pending[0].id,
+      reply.approve,
+      by,
+      context.sentAt,
+      photonId,
+    );
     if (!a)
       return "That reply didn’t match the current approval. I won’t go ahead on it. Check status for the latest request.";
     return a.status === "approved"
@@ -152,6 +159,7 @@ export async function handleInboundText(
   const dialog = handleCareText(
     text,
     by === "photon" ? (context.sentAt ?? "missing") : undefined,
+    photonId,
   );
   if (typeof dialog === "string") return dialog;
   if (dialog) {
@@ -162,6 +170,7 @@ export async function handleInboundText(
         "me",
         text,
         care,
+        dialog.photonRequestIds,
       );
       return (
         "I’ll prepare " +
@@ -208,7 +217,13 @@ export async function handleInboundText(
   const chore =
     account.id === "electric" ? "pay-electric-bill" : report ? dispute : pay;
   try {
-    await startRunInBackground(chore, "me", text);
+    await startRunInBackground(
+      chore,
+      "me",
+      text,
+      undefined,
+      photonId ? [photonId] : undefined,
+    );
     return "I’ll check " + account.name + " and ask before I submit anything.";
   } catch (error) {
     if (

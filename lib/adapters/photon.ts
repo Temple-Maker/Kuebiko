@@ -1,8 +1,12 @@
 import { Photon } from "@photon-ai/api";
 import { config } from "../config";
-import { read, update, id, now } from "../store";
+import { read, update, id, now, type Message } from "../store";
 
-export async function sendPhoton(text: string, key = id("msg")) {
+export async function sendPhoton(
+  text: string,
+  key = id("msg"),
+  links: Pick<Message, "notification" | "replyTo"> = {},
+) {
   const senderId = process.env.PHOTON_SENDER_ID || read().photonSpace?.senderId;
   const spaceId = config.photon.spaceId || read().photonSpace?.spaceId;
   const mocked = config.photon.mock || !spaceId || !senderId;
@@ -14,6 +18,7 @@ export async function sendPhoton(text: string, key = id("msg")) {
       text,
       at: now(),
       mocked,
+      ...links,
     }),
   );
   if (mocked || !senderId || !spaceId) return;
@@ -24,7 +29,7 @@ export async function sendPhoton(text: string, key = id("msg")) {
     },
   });
   try {
-    await client.projects.sendMessage({
+    const sent = await client.projects.sendMessage({
       path: { id: config.photon.projectId },
       headers: { idempotencyKey: key },
       body: {
@@ -33,6 +38,15 @@ export async function sendPhoton(text: string, key = id("msg")) {
         content: { type: "text", format: "plain", text },
       },
     });
+    // A provider ID confirms acceptance only. Check delivery separately.
+    const providerId = sent?.id;
+    if (typeof providerId === "string" && providerId)
+      update((db) => {
+        const msg = db.messages.find(
+          (m) => m.direction === "out" && m.id === key,
+        );
+        if (msg) msg.providerId = providerId;
+      });
   } catch {
     update((db) => {
       const msg = db.messages.find((m) => m.id === key);

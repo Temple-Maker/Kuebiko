@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { latestBooking } from "./booking";
+import { createHash, randomUUID } from "node:crypto";
 import { deliverDraft, inboxLetters, testInbox } from "../adapters/primitive";
 import {
   changeMailbox,
@@ -63,7 +64,12 @@ async function inspect(dest: Destination, selector?: string) {
   return `${header.join(" · ")}\n“${preview(letter.body, 600)}”`;
 }
 
-function draftEmail(dest: Destination, channel: string, body: string) {
+function draftEmail(
+  dest: Destination,
+  channel: string,
+  body: string,
+  sourceRunId?: string,
+) {
   if (
     !body ||
     /^(?:to|cc|bcc|from)\b/i.test(body) ||
@@ -84,7 +90,15 @@ function draftEmail(dest: Destination, channel: string, body: string) {
       };
     const id = randomUUID();
     const subject = "Test note " + id.slice(0, 8);
-    box.draft = { ...dest, id, channel, createdAt: Date.now(), subject, body };
+    box.draft = {
+      ...dest,
+      id,
+      channel,
+      sourceRunId,
+      createdAt: Date.now(),
+      subject,
+      body,
+    };
     const label = dest.mode === "local" ? "Local only" : "Primitive";
     return {
       ok: true,
@@ -110,9 +124,26 @@ async function confirm(dest: Destination, channel: string, sentAt?: string) {
       const sent = Date.parse(sentAt || "");
       if (!(sent >= item.createdAt && sent <= time + 5000)) return;
     }
+    if (item.sourceRunId) {
+      const current = latestBooking();
+      if (
+        current?.run.id !== item.sourceRunId ||
+        current.body !== item.body ||
+        item.subject !== "Test note " + item.id.slice(0, 8)
+      ) {
+        delete box.draft;
+        return;
+      }
+    }
     // Claim before awaiting the network so concurrent or repeated replies lose.
     delete box.draft;
-    box.last = { ...dest, id: item.id, status: "sending" };
+    box.last = {
+      ...dest,
+      id: item.id,
+      status: "sending",
+      sourceRunId: item.sourceRunId,
+      digest: createHash("sha256").update(item.body).digest("hex"),
+    };
     return item;
   });
   if (!draft) {
@@ -123,7 +154,7 @@ async function confirm(dest: Destination, channel: string, sentAt?: string) {
   changeMailbox((box) => {
     if (box.last?.id === draft.id) box.last.status = result;
   });
-  await mailEvent("send", dest.mode, result);
+  await mailEvent("send", dest.mode, result, draft.sourceRunId);
   return statusText[result];
 }
 
@@ -168,7 +199,9 @@ export async function handleMailText(
         "I have a pending draft for " + draft.address + ". “" + draft.body + "”"
       );
     return last && sameInbox(last, dest)
-      ? statusText[last.status]
+      ? last.received && dest.mode === "primitive"
+        ? "I matched the signed inbox delivery to your exact draft."
+        : statusText[last.status]
       : "No recent test email here.";
   }
 
@@ -176,6 +209,23 @@ export async function handleMailText(
     /^(?:(?:can|could|would) you )?(?:please )?/i,
     "",
   );
+  if (
+    /^(?:e-?mail|mail)(?: me)? (?:my |the |a copy of (?:my |the )?)?(?:(?:latest |last )?(?:booking|appointment|visit) )?(?:confirmation|receipt)[.?!]?$/i.test(
+      prompt,
+    )
+  ) {
+    const booking = latestBooking();
+    if (!booking)
+      return "I couldn’t verify a current booking confirmation. No email drafted.";
+    const reply = draftEmail(dest, channel, booking.body, booking.run.id);
+    await mailEvent(
+      "draft",
+      dest.mode,
+      reply.ok ? "ok" : "blocked",
+      booking.run.id,
+    );
+    return reply.text;
+  }
   const draft =
     /^(?:draft|compose|write) (?:me )?(?:(?:an?|the) )?(?:e-?mail|mail)\b(?: to (?:the |my )?test inbox)?(?:\s+(saying|that says|with the text|asking|requesting)\b)?\s*:?\s*([\s\S]*)$/i.exec(
       prompt,

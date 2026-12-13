@@ -247,6 +247,14 @@ try {
     }
     const start = read().runs.at(-1)!;
     assert.equal(start.care?.kind, chore);
+    const expectedMessages = chore === "book" ? 2 : 3;
+    assert.deepEqual(
+      start.photonRequestIds,
+      read()
+        .messages.filter((m) => m.channel === "photon" && m.direction === "in")
+        .slice(-expectedMessages)
+        .map((m) => m.id),
+    );
     await waitFor(
       () =>
         read().runs.at(-1)?.status === "waiting_approval" &&
@@ -276,6 +284,30 @@ try {
     await waitFor(() => !!read().runs.at(-1)?.endedAt);
     const run = read().runs.at(-1)!;
     assert.equal(run.status, "succeeded", run.error);
+    assert.equal(run.worker, smol ? "smol" : "host");
+    const history = read().messages;
+    assert.equal(
+      history.findLast((m) => m.channel === "photon" && m.direction === "in")
+        ?.id,
+      read().approvals.at(-1)?.photonReplyId,
+    );
+    assert.equal(
+      history.filter(
+        (m) =>
+          m.notification?.runId === run.id &&
+          m.notification.purpose === "approval",
+      ).length,
+      1,
+    );
+    await waitFor(() =>
+      read().messages.some(
+        (m) =>
+          m.notification?.runId === run.id &&
+          m.notification.purpose === "result" &&
+          m.mocked &&
+          !m.providerId,
+      ),
+    );
     assert.ok(run.careReceipt && run.summary?.includes(run.careReceipt.ref));
     assert.deepEqual(run.careReceipt.slot, run.care?.slot);
     const file = path.join(temp, "feedback", run.id + ".outcome.json");
@@ -322,6 +354,12 @@ try {
         new RegExp(run.careReceipt.ref),
       );
       assert.ok(appointments.includes(run.care!.slot!.label));
+      await check(
+        "Email my booking confirmation",
+        new RegExp(run.careReceipt.ref),
+      );
+      await check("send email", /local test inbox/i);
+      await check("read email 1", new RegExp(run.careReceipt.ref));
       if (events.length === 2) {
         await check("Feedback: group safe fills", /saved/i);
         const file = fs

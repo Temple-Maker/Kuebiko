@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { config } from "../config";
 import samples from "../family/mail.json";
@@ -75,15 +75,27 @@ export async function recordInboundEmail(event: unknown) {
     subject: headers.subject,
     body,
   };
+  let sourceRunId: string | undefined;
   const result = changeMailbox((box) => {
     if (box.inbox.some((m) => m.id === mail.id && sameInbox(m, dest)))
       return "duplicate";
     box.inbox.push({ ...mail, ...dest });
+    const last = box.last;
+    if (
+      !fixture &&
+      last &&
+      sameInbox(last, dest) &&
+      headers.subject === "Test note " + last.id.slice(0, 8) &&
+      last.digest === createHash("sha256").update(body).digest("hex")
+    ) {
+      last.received = true;
+      sourceRunId = last.sourceRunId;
+    }
     return "ok";
   });
   // ingest has its own delivery ledger. A retry can finish an interrupted seed.
   if (fixture) await ingest(fixture);
-  await mailEvent("receive", dest.mode, result);
+  await mailEvent("receive", dest.mode, result, sourceRunId);
   return result;
 }
 

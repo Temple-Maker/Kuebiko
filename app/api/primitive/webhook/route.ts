@@ -15,12 +15,18 @@ export async function POST(req: Request) {
   )
     return new Response("bad signature", { status: 401 });
 
-  let event: unknown;
+  let event: { delivery?: { endpoint_id?: unknown } | null } | null;
   try {
     event = JSON.parse(raw);
   } catch {
     return new Response("invalid JSON", { status: 400 });
   }
+
+  // Several endpoints can share a signing secret. Check the signed body.
+  const endpointId = process.env.PRIMITIVE_ENDPOINT_ID;
+  if (endpointId && event?.delivery?.endpoint_id !== endpointId)
+    return new Response("wrong endpoint", { status: 403 });
+
   await recordInboundEmail(event);
   return Response.json({ ok: true });
 }

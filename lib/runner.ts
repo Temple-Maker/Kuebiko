@@ -11,6 +11,7 @@ export async function startRunInBackground(
   userId = "me",
   request?: string,
   care?: CareRequest,
+  photonRequestIds?: string[],
 ): Promise<Run> {
   if (!therapy(choreId) && !isCare(choreId)) {
     if (choreId !== "pay-electric-bill") throw Error("Unknown chore");
@@ -18,7 +19,7 @@ export async function startRunInBackground(
       runChore(choreId, { userId, onStart: resolve }).catch(reject);
     });
   }
-  const run = reserve(choreId, { userId, request, care });
+  const run = reserve(choreId, { userId, request, care, photonRequestIds });
   const isolated =
     process.env.USE_SMOL === "1" ||
     (mode() === "notte" && process.env.USE_SMOL !== "0");
