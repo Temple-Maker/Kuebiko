@@ -79,7 +79,7 @@ beforeEach(() => {
   };
 });
 
-function inbound(text: string) {
+function inbound(text: string, extra: Partial<Message> = {}) {
   const sentAt = iso(Date.now()),
     photonId = randomUUID();
   update((db) =>
@@ -90,6 +90,7 @@ function inbound(text: string) {
       at: sentAt,
       text,
       photonOrigin: { ...pin, projectId, sentAt },
+      ...extra,
     }),
   );
   return { by: "photon", photonId, sentAt };
@@ -114,6 +115,7 @@ function one(pattern: RegExp) {
   expect(rows[0].key).toMatch(/^[a-f0-9]{64}$/);
   expect(rows[0].body).toMatch(pattern);
   expect(rows[0].body).not.toMatch(/private|@|123abc|sam\b|https?:|[0-9]/i);
+  expect(rows[0].body).not.toMatch(/[“”"]|\b(?:text|type|say|exactly|code)\b/i);
   expect(rows[0].due).toBeLessThanOrEqual(Date.now());
   expect(rows[0].expires).toBeGreaterThan(Date.now());
   expect(candidates()).toEqual(rows);
@@ -169,6 +171,117 @@ it("correlates a real phone confirmation and the host receipt once, never a simu
   expect(candidates()).toEqual([]);
 });
 
+function reservationReply(text: string, reaction = false) {
+  const request = inbound("reserve option 1");
+  const parentId = randomUUID();
+  outbound("Review a real booking with Private Provider", {
+    replyTo: request.photonId,
+    providerId: parentId,
+  });
+  const { photonId } = inbound(
+    text,
+    reaction ? { privateKind: "reaction", reactionTo: parentId } : {},
+  );
+  const start = now + hour;
+  const claim = {
+    start,
+    uid: receipt.uid,
+    slot: reservationSlot(12, start),
+    approval: digest(JSON.stringify([photonId])),
+    parentId,
+  };
+  update((db) => Object.assign(db, { calReservations: { claims: [claim] } }));
+  return claim;
+}
+
+it.each(["yes", "Yes.", "YES!", "yes please", "yes!!", "sounds good", "👍"])(
+  "matches a confirmed reservation with its signed reply %s",
+  (text) => {
+    reservationReply(text, text === "👍");
+    const row = one(/meeting/i);
+    update((db) => {
+      db.messages.splice(2, 0, {
+        id: randomUUID(),
+        channel: "console",
+        direction: "in",
+        text: "status",
+        at: iso(now),
+      });
+    });
+    outbound("Booking confirmed", {});
+    expect(candidates()).toEqual([row]);
+    save(config.dataDir, "cal-confirmation.json", receipt);
+    expect(candidates()).toEqual([row]);
+  },
+);
+
+it.each(["👍", "yes?", "yes but later", "yes...", "yes 123abc", "no"])(
+  "ignores %s as a plain reservation confirmation",
+  (text) => {
+    reservationReply(text);
+    expect(candidates()).toEqual([]);
+  },
+);
+
+it.each(["yes", "👍"])(
+  "requires the original phone, exact approval and unique accepted preview for %s",
+  (text) => {
+    const claim = reservationReply(text, text === "👍");
+    const [request, preview, approval] = read().messages;
+    const rows: Message[][] = [
+      [request, approval],
+      [request, preview, { ...request, id: randomUUID() }, approval],
+      [request, { ...preview, text: "An unrelated message" }, approval],
+      [request, { ...preview, at: iso(now + 1) }, approval],
+      [request, { ...preview, failed: true }, approval],
+      [request, { ...preview, mocked: true }, approval],
+      [request, { ...preview, providerId: undefined }, approval],
+      [request, { ...preview, providerId: "different" }, approval],
+      [request, { ...preview, id: randomUUID() }, preview, approval],
+      [request, preview, { ...approval, id: randomUUID() }],
+      [request, preview, { ...approval, photonOrigin: undefined }],
+      [request, preview, { ...approval, reactionTo: "different" }],
+      [request, preview, { ...approval, privateKind: "media" }],
+      [request, preview, { ...approval, privateKind: "reaction", reactionTo: undefined }],
+      [
+        request,
+        preview,
+        {
+          ...approval,
+          photonOrigin: { ...approval.photonOrigin!, personId: "different" },
+        },
+      ],
+      [
+        request,
+        preview,
+        {
+          ...approval,
+          photonOrigin: { ...approval.photonOrigin!, sentAt: iso(now - 1) },
+        },
+      ],
+    ];
+    for (const messages of rows) {
+      update((db) => {
+        db.messages = messages;
+      });
+      expect(candidates()).toEqual([]);
+    }
+    for (const change of [
+      { parentId: undefined },
+      { parentId: "different" },
+      { approval: "wrong" },
+    ]) {
+      update((db) =>
+        Object.assign(db, {
+          messages: [request, preview, approval],
+          calReservations: { claims: [{ ...claim, ...change }] },
+        }),
+      );
+      expect(candidates()).toEqual([]);
+    }
+  },
+);
+
 it("discards invalid manual receipts and independently times a single callback check", () => {
   for (const change of [
     { status: "cancelled" },
@@ -221,7 +334,7 @@ it("offers a pending mail review only to the originating phone while it can be a
   expect(candidates()[0].due).toBe(now + 3 * minute);
   vi.setSystemTime(now + 3 * minute);
   const before = [read(), mailbox()];
-  one(/email status/);
+  one(/test email draft expires soon.*unsent/i);
   expect([read(), mailbox()]).toEqual(before);
   update((db) => {
     db.photonSpace!.personId = "changed";
@@ -256,11 +369,11 @@ it("requires a correlated confirmation time for a failed or uncertain delivery a
   expect(candidates()).toEqual([]);
   inbound("send email");
   vi.setSystemTime(now + hour);
-  const first = one(/unconfirmed/i);
+  const first = one(/can’t confirm.*won’t resend/i);
   changeMailbox((box) => {
     box.last!.status = "failed";
   });
-  expect(one(/didn’t go through/).key).toBe(first.key);
+  expect(one(/didn’t go through.*won’t resend/).key).toBe(first.key);
   changeMailbox((box) => {
     box.last!.received = true;
   });
@@ -271,7 +384,7 @@ it("checks the paired contact draft without sending it or including a code", asy
   const text = "email Sam saying Private contact note";
   await handleContactText(text, inbound(text));
   vi.setSystemTime(now + 3 * minute);
-  one(/contact email/);
+  one(/haven’t sent.*contact.*draft expires soon/i);
   await handleContactText(
     "cancel contact email",
     inbound("cancel contact email"),
@@ -292,7 +405,7 @@ it("checks only unanswered, active phone web questions and ignores private promp
   save(root(), "current.json", job);
   save(dir, "status.json", status);
   vi.setSystemTime(now + 3 * minute);
-  one(/web task status/);
+  one(/answer.*earlier question.*website/i);
   save(root(), "current.json", { ...job, by: "web" });
   expect(candidates()).toEqual([]);
   save(root(), "current.json", job);
@@ -338,7 +451,7 @@ it("reminds only about pending, unused phone approvals that have a live prompt",
   vi.setSystemTime(now + 3 * minute);
   expect(candidates()).toEqual([]);
   outbound("Private prompt", { notification: { runId, purpose: "approval" } });
-  one(/decision/);
+  one(/decision.*original request/i);
   update((db) => {
     db.runs[0].cancelRequested = true;
   });
@@ -357,7 +470,7 @@ it("nudges an open phone task once and skips web tasks, completed items and time
   await handleTaskText(reminder, inbound(reminder));
   await handleTaskText(task, inbound(task));
   vi.setSystemTime(now + 24 * hour);
-  one(/my tasks/);
+  one(/open task.*list/i);
   await handleTaskText("complete task 2", inbound("complete task 2"));
   expect(candidates()).toEqual([]);
 });

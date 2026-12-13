@@ -147,3 +147,69 @@ it("keeps a clarification and the goal in a mixed preference message", async () 
     { role: "user", content: "I like the second one." },
   ]);
 });
+
+it.each(["I like the second one.", "Actually, I prefer option 2 after 6."])(
+  "preserves a choice across another clarification without learning it as a preference: %s",
+  async (selection) => {
+    log("in", "Plan a Saturday class for two.");
+    log("out", "Would you like painting or pottery?");
+    log("in", selection);
+    handleProfileText(selection, { by: "web" });
+    log("out", "Which neighborhood?");
+    const { input } = await plan("Capitol Hill.");
+    expect(input).toEqual([
+      { role: "user", content: "Plan a Saturday class for two." },
+      { role: "assistant", content: "Would you like painting or pottery?" },
+      { role: "user", content: selection },
+      { role: "assistant", content: "Which neighborhood?" },
+      { role: "user", content: "Capitol Hill." },
+    ]);
+    expect(profileContext()).toEqual([]);
+  },
+);
+
+it.each(["web", "photon"] as const)(
+  "keeps ordered options and unfinished checks after a budget revision on %s",
+  async (by) => {
+    const channel = by === "web" ? "console" : "photon";
+    const old = "My budget is $80 total.";
+    const updated = "Actually, my budget is $40 total.";
+    log("in", "Plan an indoor outing for two on Saturday under $80.", channel);
+    log("in", old, channel);
+    handleProfileText(old, { by: "web" });
+    log("out", "Web research · 1. Harbor Museum costs $80. 2. North Lodge may be open. Parking still unverified.\nhttps://example.org/private", channel);
+    log("in", "I like the second one.", channel);
+    log("out", "Should I check parking and the hours?", channel);
+    log("in", updated, channel);
+    handleProfileText(updated, { by: "web" });
+    log("out", "I’ll use the new limit.", channel);
+    const { system, input } = await plan("Finish checking it.", by);
+    expect(system).toContain("$40 total");
+    expect(JSON.stringify([input, system])).not.toMatch(/\$80|example\.org|https?:\/\//i);
+    const history = JSON.stringify(input);
+    expect(history).toMatch(/indoor outing for two on Saturday.*Harbor Museum.*North Lodge.*Parking still unverified.*second one/i);
+    expect(history).toContain("Should I check parking and the hours?");
+  },
+);
+
+it("includes the list on the correction turn itself without reviving private or forgotten options", async () => {
+  log("out", "Would you like Old Pier or Old Market?");
+  log("in", "Forget my preferences.", "photon");
+  log("out", "Inbox: Private Garden or Private Cove?");
+  log("out", "Would you like Other Plaza or Other Garden?", "photon");
+  log("out", "Would you prefer Elm Park or River Walk?");
+  log("in", "I like the first one.");
+  const { input } = await plan("My budget is $30.");
+  const history = JSON.stringify(input);
+  expect(history).toMatch(/Elm Park.*River Walk.*first one.*\$30/i);
+  expect(history).not.toMatch(/Old Pier|Old Market|Private|Other/i);
+});
+
+it("distinguishes a selection from a preference beginning with an ordinal", async () => {
+  log("in", "I prefer first class.");
+  log("out", "Which option do you prefer, train or ferry?");
+  log("in", "I like the second option, my budget is $90.");
+  const { input } = await plan("My budget is $45.");
+  expect(JSON.stringify(input)).toMatch(/train or ferry.*I like the second option/);
+  expect(JSON.stringify(input)).not.toMatch(/first class|\$90/i);
+});

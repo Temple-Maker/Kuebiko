@@ -215,8 +215,10 @@ it.each(["false", "throw", "nonboolean"])(
 it.each([
   ["web", "dismiss follow-up"],
   ["photon", "dismiss reminder"],
+  ["web", "Please clear that follow up"],
+  ["photon", "I’m all set with that follow-up"],
 ])(
-  "dismisses one pending nudge from %s but keeps other nudges and explicit reminders",
+  "dismisses one pending nudge from %s with “%s” and keeps explicit reminders",
   async (by, text) => {
     mocks.candidates.mockReturnValue([
       item("visit"),
@@ -234,6 +236,75 @@ it.each([
   },
 );
 
+it.each([
+  "Could you dismiss that last follow-up?",
+  "I’m all set with that follow-up",
+  "I don’t need that last nudge anymore",
+  "You can dismiss the last check-in",
+  "Please clear that follow up",
+  "I’m done with that follow-up, thanks",
+  "I'm all set with this follow‑up.",
+  "Can you please dismiss the latest nudge?",
+])("dismisses only the most recent notification for “%s”", async (text) => {
+  mocks.candidates.mockReturnValue([item("first"), item("second")]);
+  expect(await dispatch(send)).toBe(1);
+  vi.setSystemTime(noon + 2 * hour);
+  expect(await dispatch(send)).toBe(1);
+  const ctx = inbound(text, Date.now());
+  expect(chat(text, ctx)).toContain("dismissed that follow-up");
+  expect(chat(text, ctx)).toContain("already handled");
+  expect(chat(text, inbound(text, Date.now()))).toContain("already dismissed");
+});
+
+it("leaves advice, mixed requests and other kinds of cancellation alone", async () => {
+  for (const text of [
+    "Please don't dismiss that follow-up",
+    "I'm not done with that follow-up",
+    "I don’t need you to dismiss that last nudge anymore",
+    "Should I dismiss the last check-in?",
+    "I'm done with that follow-up?",
+    "If it's overdue, clear that follow up",
+    "Dismiss this follow-up unless I reply",
+    "Clear that nudge and cancel my appointment",
+    "Dismiss that follow-up\nresume follow-ups",
+    "Pause follow-ups",
+    "Resume follow-ups",
+    "Dismiss my second follow-up",
+    "Dismiss that follow-up about my appointment",
+    "Clear that appointment",
+    "Cancel it",
+    "Dismiss that",
+    "I’m all set",
+    "I'm done with that reminder",
+    "Could you dismiss that last reminder?",
+    "Dismiss reminder #2",
+    "Clear all follow-ups",
+    "Draft an email saying please clear that follow up",
+  ]) {
+    expect(chat(text, { by: "web" }), text).toBeUndefined();
+  }
+  expect(await dispatch(send)).toBe(1);
+});
+
+it("checks the exact signed request and consumes an ambiguous dismissal once", async () => {
+  const text = "Could you dismiss that last follow-up?";
+  for (const ctx of [
+    inbound("dismiss follow-up"),
+    inbound(text, noon, "other"),
+    inbound(text, noon - 5 * 60_000),
+    inbound(text, noon + 5_001),
+    { by: "email" },
+  ]) {
+    expect(chat(text, ctx)).toContain("No follow-ups were changed");
+  }
+  mocks.candidates.mockReturnValue([item("first"), item("second")]);
+  const ctx = inbound(text);
+  expect(chat(text, ctx)).toContain("Nothing changed");
+  mocks.candidates.mockReturnValue([item("second")]);
+  expect(chat(text, ctx)).toContain("already handled");
+  expect(await dispatch(send)).toBe(1);
+});
+
 it("dismisses a received follow-up without clearing the delivery limit", async () => {
   mocks.candidates.mockReturnValue([item("visit"), item("next")]);
   expect(await dispatch(send)).toBe(1);
@@ -242,6 +313,58 @@ it("dismisses a received follow-up without clearing the delivery limit", async (
   expect(await dispatch(send, noon + hour)).toBe(0);
   expect(await dispatch(send, noon + 2 * hour)).toBe(1);
   expect(send.mock.calls[1][0]).toContain("next");
+});
+
+it("keeps a late dismissal tied to an expired draft even after a second reply", async () => {
+  const appointment = item("appointment", noon + 3 * hour);
+  mocks.candidates.mockReturnValue([
+    item("draft", noon, noon + 60_000),
+    appointment,
+  ]);
+  expect(await dispatch(send)).toBe(1);
+  vi.setSystemTime(noon + 90_000);
+  mocks.candidates.mockReturnValue([appointment]);
+  const text = "I'm done with that follow-up, thanks";
+  expect(chat(text, inbound(text, Date.now()))).toMatch(
+    /dismissed that follow-up/,
+  );
+  expect(chat(text, inbound(text, Date.now()))).toMatch(/already dismissed/);
+  expect(await dispatch(send, appointment.due)).toBe(1);
+  expect(send.mock.calls[1][0]).toContain("appointment");
+});
+
+it.each([
+  { name: "future", candidates: [item("meeting", noon + hour)], when: noon },
+  { name: "predates the item", candidates: [item("meeting")], when: noon - 1 },
+  {
+    name: "ambiguous",
+    candidates: [item("meeting"), item("draft")],
+    when: noon,
+  },
+])(
+  "leaves unmatched pending items alone ($name)",
+  async ({ candidates, when }) => {
+    mocks.candidates.mockReturnValue(candidates);
+    const text = "dismiss reminder";
+    expect(chat(text, inbound(text, when))).toContain("Nothing changed");
+    expect(await dispatch(send, noon + hour)).toBe(1);
+    expect(send.mock.calls[0][0]).toContain("meeting");
+  },
+);
+
+it("does not redirect a stale dismissal to an earlier or later notification", async () => {
+  mocks.candidates.mockReturnValue([item("earlier"), item("latest")]);
+  expect(await dispatch(send)).toBe(1);
+  vi.setSystemTime(noon + 2 * hour);
+  expect(await dispatch(send)).toBe(1);
+  const text = "dismiss follow-up";
+  expect(chat(text, inbound(text, Date.now() - 1))).toMatch(
+    /No follow-ups were changed/,
+  );
+  expect(chat(text, inbound(text, Date.now()))).toMatch(
+    /dismissed that follow-up/,
+  );
+  expect(chat(text, inbound(text, Date.now()))).toMatch(/already dismissed/);
 });
 
 it("ignores unrelated messages and resists stale, forged and external dismissal", async () => {

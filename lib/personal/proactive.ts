@@ -130,14 +130,51 @@ export async function dispatchDueNudges(
   }
 }
 
+function isNudgeDismissal(text: string) {
+  // Keep the original shortcut, but never extend "reminder" to the new
+  // phrases. Numbered and named reminders belong to the task list.
+  const raw = text.trim();
+  if (/^(?:please +)?dismiss +(reminder|follow[ -]?up)[.!]?$/i.test(raw))
+    return true;
+  if (text.length > 500 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) return false;
+  const phrase = raw
+    .toLowerCase()
+    .replaceAll("’", "'")
+    .replace(/[‐‑]/g, "-")
+    .replace(/ +/g, " ")
+    .replace(/[.!?]$/, "")
+    .replace(/,? (?:please|thanks|thank you)$/, "");
+
+  // Match one complete request. Only the original text goes into the
+  // signed-message check below, never this normalized copy.
+  const request =
+    /^(?:please )?(?:(?:could|can|would|will) you (?:please )?|you can )?(dismiss|clear) (.+)$/.exec(
+      phrase,
+    );
+  if (
+    request?.[1] === "dismiss" &&
+    /^(?:that|this|the) (?:(?:last|latest) )?check[ -]?in$/.test(request[2])
+  )
+    return true;
+  if (!request && raw.endsWith("?")) return false;
+  const target =
+    request?.[2] ??
+    /^i(?:'m| am) (?:all set|done) with (.+)$/.exec(phrase)?.[1] ??
+    /^i (?:don't|do not) need (.+) any ?more$/.exec(phrase)?.[1] ??
+    /^i no longer need (.+)$/.exec(phrase)?.[1];
+  return (
+    !!target &&
+    /^(?:that|this|the) (?:(?:last|latest) )?(?:follow[ -]?up|nudge)$/.test(
+      target,
+    )
+  );
+}
+
 export function handleNudgeText(
   text: string,
   context: Context,
 ): string | undefined {
-  if (
-    !/^(?:please +)?dismiss +(reminder|follow[ -]?up)[.!]?$/i.test(text.trim())
-  )
-    return;
+  if (!isNudgeDismissal(text)) return;
   const denied = "I couldn’t verify that request. No follow-ups were changed.";
   if (context.by !== "web" && context.by !== "photon") return denied;
   try {
@@ -146,12 +183,14 @@ export function handleNudgeText(
       const owner = ownerOf(db);
       if (!owner) return denied;
       const { sentAt, photonId } = context;
+      const sent = context.by === "photon" ? Date.parse(sentAt ?? "") : now;
       if (
         context.by === "photon" &&
         (!sentAt ||
           !z.iso.datetime({ offset: true }).safeParse(sentAt).success ||
-          Date.parse(sentAt) > now + 5_000 ||
-          now - Date.parse(sentAt) >= 5 * 60_000 ||
+          !Number.isFinite(sent) ||
+          sent > now + 5_000 ||
+          now - sent >= 5 * 60_000 ||
           !matchesInbound(db, text, context))
       )
         return denied;
@@ -162,26 +201,29 @@ export function handleNudgeText(
           return "I already handled that dismissal.";
         ledger.dismissals.push(source);
       }
-      // A singular dismissal is for the most recent active notification or
-      // the next pending one. Leave other appointments and timed reminders alone.
-      const active = candidates(now);
+      // A reply still refers to the latest notification after its source
+      // expires. Never walk backwards or on to an unrelated appointment.
+      const requested = Math.min(now, sent);
       const latest = ledger.entries.findLast(
-        (entry) =>
-          entry.state !== "dismissed" &&
-          !entry.dismissedAt &&
-          active.some((c) => c.key === entry.key),
+        (entry) => entry.state !== "dismissed",
       );
       if (latest) {
-        if (sentAt && Date.parse(sentAt) < latest.at) return denied;
+        if (requested < latest.at) return denied;
+        if (latest.dismissedAt !== undefined)
+          return "I already dismissed that follow-up.";
         latest.dismissedAt = now; // still counts towards the delivery limits
         return "I dismissed that follow-up. Reminders you set are unchanged.";
       }
+      // Before the first delivery, allow a single unambiguous follow-up
+      // that was already due when the user sent the message.
       const known = new Set(ledger.entries.map((n) => n.key));
-      const pending = active.find((c) => !known.has(c.key));
-      if (!pending)
-        return "No follow-ups are pending. Reminders you set are unchanged.";
-      ledger.entries.push({ key: pending.key, at: now, state: "dismissed" });
-      return "I dismissed the next follow-up. Reminders you set are unchanged.";
+      const pending = candidates(now).filter(
+        (c) => c.due <= requested && !known.has(c.key),
+      );
+      if (pending.length !== 1)
+        return "I couldn’t match a single follow-up. Nothing changed.";
+      ledger.entries.push({ key: pending[0].key, at: now, state: "dismissed" });
+      return "I dismissed the pending follow-up. Reminders you set are unchanged.";
     });
   } catch {
     return "I couldn’t check your follow-ups. Please try again.";

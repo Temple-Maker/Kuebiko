@@ -757,6 +757,88 @@ li {
   display: inline;
   padding: 0;
 }
+.message a.artifact-download {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 9px;
+  padding: 10px 13px;
+  border: 1px solid #cad8cc;
+  border-radius: 14px;
+  background: #fffefa;
+  text-decoration: none;
+  line-height: 1.4;
+  white-space: normal;
+}
+.artifact-download svg {
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+  border-radius: 10px;
+  background: var(--green);
+  color: white;
+}
+.artifact-download strong {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.artifact-download small {
+  margin-top: 3px;
+}
+.message .artifact-download:is(:hover, :focus-visible) {
+  border-color: var(--green);
+  background: #f9fff7;
+}
+.research-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  white-space: normal;
+}
+.research-sources:not(:first-child) {
+  margin-top: 10px;
+}
+.research-sources a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.research-sources a.source-chip {
+  min-height: 44px;
+  justify-content: space-between;
+  padding: 7px 11px;
+  border: 1px solid #cad8cc;
+  border-radius: 13px;
+  background: #fffefa;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.source-chip strong {
+  font-weight: 600;
+}
+.source-chip small {
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.research-sources .source-chip:hover,
+.research-sources .source-chip:focus-visible {
+  border-color: var(--green);
+  background: #f9fff7;
+}
+.research-sources a.source-link {
+  padding: 2px 0;
+  font-size: 13px;
+}
+.research-sources [aria-hidden] {
+  flex-shrink: 0;
+  font-size: 16px;
+}
 
 .review-result {
   border-left: 3px solid #799d84;

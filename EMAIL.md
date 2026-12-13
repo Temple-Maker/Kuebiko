@@ -1,10 +1,10 @@
 # Test email with Florence
 
-Use made-up details throughout. One paired phone and the protected web chat share a single synthetic family. Florence can receive, inspect and draft messages. The only delivery destination is the pilot inbox itself. Do not connect personal mail or use real names, medical information, login details or payment data.
+Use made-up details throughout this test. The dedicated inbox sends only to itself. The separate [personal tools](PERSONAL.md) support reviewed contacts and optional direct sends. Never put sensitive records, login details or payment information in a test.
 
 ## Try it by text
 
-| Send this text | What to check |
+| Example | What to check |
 | --- | --- |
 | What’s in my inbox? | The transport label, count and four most recent subjects. An empty inbox is valid. |
 | Read email 1 | Sender, date, subject and a quoted preview of the most recent arrival. Numbers change as mail arrives. |
@@ -13,10 +13,10 @@ Use made-up details throughout. One paired phone and the protected web chat shar
 | Email status | Check the pending text or the last submission outcome. |
 | cancel email | Discard the draft if the wording needs a change. |
 | Draft an email saying Thursday at 4 works for us. | Review your own wording. A draft accepts up to 400 characters on one line. |
-| send email | Confirm exactly once, **in lowercase**, from the same chat within five minutes. |
+| Approve a preview | On the paired phone, answer naturally or like the specific current preview. The web and mock test path accepts `send email` from the same chat within five minutes. |
 | Read email 1 | In local mode the message appears immediately. In Primitive mode it appears after a verified inbound webhook. |
 
-Only one draft can be open. A new request cannot silently replace it. Use “cancel email” first. A bare “yes” or “no” still belongs to Florence’s other approval flows. Neither sends mail. A phone confirmation must have a message timestamp at or after draft creation. Switching mailbox addresses or delivery modes invalidates the confirmation.
+Only one test draft can be open. A new request cannot silently replace it. A phone confirmation must follow the matching preview in the same conversation. A changed mailbox address, delivery mode, stale question, or unrelated approval invalidates a short reply. Declining the draft leaves mail unsent.
 
 ## Local delivery
 
@@ -42,7 +42,7 @@ After confirming one synthetic draft, run the [read-only checker](scripts/verify
 DATA_DIR="$PWD/.data" node --import tsx scripts/verify-mail.ts
 ```
 
-The checker reads `db.json` and `mailbox.json` locally. It contacts no service, requires no keys and prints only a status. It compares the latest managed submission’s generated subject and the exact body Florence showed in chat against one incoming self-addressed message. It also checks for “send email” in that same conversation after the preview. Run it before starting another draft.
+The checker reads `db.json` and `mailbox.json` locally. It contacts no service, requires no keys and prints only a status. It compares the latest managed submission’s generated subject and exact reviewed body against a single incoming self-addressed message. For a natural reply or tapback it checks the approving inbound message against the stored digest. Run it before starting another draft.
 
 | Status | Meaning |
 | --- | --- |
@@ -79,4 +79,4 @@ These tests use temporary storage and simulate Primitive responses, including de
 
 Set `PRIMITIVE_ENDPOINT_ID` to the dedicated endpoint identifier when endpoints share a signing secret. The receiver checks the identifier inside the signed event. For a fresh managed test inbox, run `npm run seed -- --primitive` once, then allow time for the inbound webhooks. Use `DATA_DIR=.data node --import tsx scripts/verify-fixtures.ts` to compare the 12 messages with the saved family record. The checker reads local state only. An earlier local seed can already have created the facts.
 
-For the latest verified clinic booking, ask “Email my booking confirmation”. Florence previews a copy containing the time and reference, omitting names and notes. Review and reply `send email` within five minutes from the same channel. A new booking, changed receipt or different scenario invalidates the preview. The mailbox events share the booking session ID in traceroot. Use “email status” to distinguish a signed inbox match from a provider delivery report.
+For the latest verified clinic booking, ask Florence to email the confirmation. The preview contains the time and reference, omitting names and notes. A new booking, changed receipt or different scenario invalidates the preview. Mailbox events share the booking session ID in traceroot. Check email status to distinguish a signed inbox match from provider delivery.

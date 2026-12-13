@@ -1,8 +1,13 @@
-import {personal,useConversation} from "./personal";
-import {converse} from "./autonomy/assistant";
+import { personal, useConversation } from "./personal";
+import {
+  webRecap,
+  isWebStatusQuestion,
+  webStatusFallback,
+} from "./autonomy/web-recap";
+import { converse, requestedDocument } from "./autonomy/assistant";
 import { recoverExpiredRuns } from "./care/recovery";
 import { handleFeedback } from "./agent/feedback";
-import { handleMailText } from "./mailbox";
+import { handleMailText, handleMailReply } from "./mailbox";
 import { handleCareText, scheduled } from "./care/dialog";
 import { booking, form } from "./care/types";
 import { newScenario } from "./trust/receipts";
@@ -10,26 +15,67 @@ import { recap } from "./agent/recap";
 import { answer } from "./family/record";
 import { read, update, now } from "./store";
 import { lookupAccount, pay, dispute } from "./accounts";
-import { decide } from "./trust/approvals";
+import { currentPhonePrompt, decide } from "./trust/approvals";
 import { parseApprovalReply } from "./adapters/webhooks";
 import { startRunInBackground } from "./runner";
 
 export async function handleInboundText(
   text: string,
   by: string,
-  context: { sentAt?: string; approvalId?: string; photonId?: string } = {},
+  context: {
+    sentAt?: string;
+    approvalId?: string;
+    photonId?: string;
+    parentMessageId?: string;
+  } = {},
 ): Promise<string> {
   recoverExpiredRuns();
   text = text.trim();
   const photonId = by === "photon" ? context.photonId : undefined;
-  const origin={by,sentAt:context.sentAt,photonId};
-  if(process.env.KUEBIKO_AUTONOMY==="1"&&/^help[.!?]?$/i.test(text))return "Tell me what you need. I can help plan an outing, look up openings, work on a public form, send email, or keep track of things. I’ll ask when I need an answer. Purchases are off. Say Bright Steps for the test clinic.";
-  const result=await personal(text,origin);
-  if(result!==undefined)return result;
-  if(useConversation(text))return converse(text,origin);
+  const origin = {
+    by,
+    sentAt: context.sentAt,
+    photonId,
+    parentMessageId: context.parentMessageId,
+  };
+  // Keep a reply to an older question out of every decision handler,
+  // including the general agent and any browser waiting for an answer.
+  if (
+    by === "photon" &&
+    context.parentMessageId !== undefined &&
+    (parseApprovalReply(text) ||
+      /^(?:yes|yeah|yep|yup|sure|correct|okay|please do|go ahead|sounds good|send it|use (?:it|that site)|that's (?:it|right)|nope|no thanks|stop|cancel|never ?mind|don.t send it|[👍👎][🏻🏼🏽🏾🏿]?)(?:[, ]+please)?[.! ]*$/iu.test(
+        text,
+      )) &&
+    !currentPhonePrompt(read(), context.parentMessageId, context.sentAt)
+  )
+    return "That reply was to an earlier message. I left the current request alone.";
+  if (process.env.KUEBIKO_AUTONOMY === "1" && /^help[.!?]?$/i.test(text))
+    return "Tell me what you need. I can help plan an outing, look up openings, work on a public form, send email, or keep track of things. I’ll ask when I need an answer. I can also turn notes into a PDF. Purchases are off. Bright Steps is the test clinic.";
+  if (by === "photon") {
+    const draft = await handleMailReply(text, origin);
+    if (draft !== undefined) return draft;
+  }
+  const previous = webRecap(text, origin);
+  if (previous !== undefined) return previous;
+  if (
+    process.env.KUEBIKO_AUTONOMY === "1" &&
+    !/^what happened[.?!]*$/i.test(text) &&
+    isWebStatusQuestion(text)
+  )
+    return webStatusFallback;
+  if (process.env.KUEBIKO_ARTIFACTS === "1") {
+    const document = await requestedDocument(text, origin);
+    if (document !== undefined) return document;
+  }
+  if (by === "web" && text.length > 500)
+    return "I can organize longer notes into a one-pager or meeting brief. What would you like me to make?";
+  const result = await personal(text, origin);
+  if (result !== undefined) return result;
+  if (useConversation(text)) return converse(text, origin);
   if (/^start new demo$/i.test(text)) return newScenario();
   if (/^(?:help|hello|hi|what can you do)[!?.]*$/i.test(text))
-    return "I can help with Maya’s Bright Steps visits, forms and copays. Try “Book an appointment”, “Fill out a form”, “What do I owe?” or “What’s in my inbox?” I’ll show details and wait for approval before submitting.";
+    return "I can help with Maya’s visits, forms, copays and inbox. What do you need?";
   const predates = (at: string) =>
     by === "photon" && !(Date.parse(context.sentAt || "") >= Date.parse(at));
   const cancel =
@@ -79,7 +125,7 @@ export async function handleInboundText(
         requested !== run.choreId &&
         !(requested === pay && run.choreId === "pay-electric-bill")
       )
-        return "That isn’t the request in progress. Text status to check. Nothing changed.";
+        return "That’s a different request. I left the one in progress alone.";
       if (predates(run.startedAt)) return "That message predates this request.";
       const approvals = db.approvals.filter((a) => a.runId === run.id);
       if (run.receipt || run.careReceipt || approvals.some((a) => a.used))
@@ -97,7 +143,7 @@ export async function handleInboundText(
   }
   const feedback = await handleFeedback(text);
   if (feedback !== undefined) return feedback;
-  const mail = await handleMailText(text, { by, sentAt: context.sentAt });
+  const mail = await handleMailText(text, origin);
   if (mail !== undefined) return mail;
   const reply = parseApprovalReply(text);
   const db = read();
@@ -136,9 +182,10 @@ export async function handleInboundText(
       by,
       context.sentAt,
       photonId,
+      context.parentMessageId,
     );
     if (!a)
-      return "That reply didn’t match the current approval. I won’t go ahead on it. Check status for the latest request.";
+      return "That reply didn’t match the current approval. I won’t go ahead.";
     return a.status === "approved"
       ? "Thanks. I’ll check the details once more."
       : "I won’t go ahead.";
@@ -193,7 +240,7 @@ export async function handleInboundText(
         /^I (?:already|can only|couldn)/.test(error.message)
       )
         return error.message;
-      return "I couldn’t open a new request. Text status to check.";
+      return "I couldn’t open a new request. Nothing was submitted.";
     }
   }
   if (
@@ -219,7 +266,8 @@ export async function handleInboundText(
     (!report && !/\b(pay|settle|take care of|cover|handle)\b/i.test(text))
   )
     return "Which provider and chore did you mean?";
-  if(account.id==="electric" && process.env.KUEBIKO_AUTONOMY==="1") return "I can’t make real payments.";
+  if (account.id === "electric" && process.env.KUEBIKO_AUTONOMY === "1")
+    return "I can’t make real payments.";
   if (account.id === "electric" && report)
     return "I can only dispute the duplicate therapy charge.";
   const chore =
@@ -239,6 +287,6 @@ export async function handleInboundText(
       /^I (already have a receipt|’m already)/.test(error.message)
     )
       return error.message;
-    return "I couldn’t start another request. Text status to check.";
+    return "I couldn’t start another request. I left the current one alone.";
   }
 }

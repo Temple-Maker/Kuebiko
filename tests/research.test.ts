@@ -347,6 +347,64 @@ it("blocks disabled and private planner lookups before reserving a search", asyn
   expect(fs.readdirSync(config.dataDir)).toEqual([]);
 });
 
+it("distinguishes finding eligible places from checking their official evidence", async () => {
+  const budget = "Seattle museum Saturday admission under $40";
+  for (const mode of ["find_matches", "verify"] as const) {
+    const reply = await researchForAgent(budget, mode);
+    expect(reply.status).toBe("verified");
+    expect(reply.text).toContain(source);
+  }
+  expect(network).toHaveBeenCalledTimes(2);
+  const [find, verify] = network.mock.calls.map(([, init]) => {
+    const body = JSON.parse(String(init?.body));
+    expect(body.input).toBe(
+      "Seattle museum Saturday admission under 40 dollars",
+    );
+    expect(body.max_tool_calls).toBe(1);
+    return body.instructions;
+  });
+  expect(find).toMatch(/eligibility constraints/i);
+  expect(find).toMatch(/exact public name/i);
+  expect(verify).toMatch(/primary sources/i);
+  expect(verify).toMatch(/exact prices/i);
+  expect(find).not.toBe(verify);
+});
+
+it.each(["find_matches", "verify"] as const)(
+  "keeps %s restricted to public queries before reserving searches",
+  async (mode) => {
+    for (const input of [
+      "my family record",
+      "Seattle clinic appointment",
+      "Seattle health services",
+      "museum 415 555 0111",
+      "tickets $123456789",
+    ]) {
+      const reply = await researchForAgent(input, mode);
+      expect(reply.status, input).toBe("blocked");
+      expect(reply.text).not.toContain(input);
+    }
+    expect(network).not.toHaveBeenCalled();
+    expect(fs.readdirSync(config.dataDir)).toEqual([]);
+  },
+);
+
+it("shares the daily search cap across matching and verification", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-07-01T19:00:00Z"));
+  for (let i = 0; i < 5; i++) {
+    const mode = i % 2 ? "verify" : "find_matches";
+    const reply = await researchForAgent(query, mode);
+    expect(reply.status).toBe("verified");
+  }
+  for (const mode of ["verify", "find_matches"] as const) {
+    const reply = await researchForAgent(query, mode);
+    expect(reply.status).toBe("blocked");
+    expect(reply.text).toMatch(/midnight Pacific/);
+  }
+  expect(network).toHaveBeenCalledTimes(5);
+});
+
 it("withholds uncited observations and returns verified facts with their sources", async () => {
   network.mockResolvedValueOnce(Response.json(result(fact, [])));
   const uncited = await researchForAgent(query);

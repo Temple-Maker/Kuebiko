@@ -74,6 +74,7 @@ export type Approval = {
   status: "pending" | "approved" | "denied" | "expired";
   decidedBy?: string;
   photonReplyId?: string;
+  allowLike?: boolean;
   createdAt: string;
   careHash?: string;
   decidedAt?: string;
@@ -97,7 +98,11 @@ export type Message = {
   at: string;
   mocked?: boolean;
   providerId?: string;
-  privateKind?: "media" | "location" | "reaction";
+  callbackOffer?: import("./autonomy/consent").CallbackOffer;
+  phoneOffer?: {host:string;number:string;answeredAt?:string};
+  reactionTo?: string;
+  reactionSource?: "webhook" | "poll";
+  privateKind?: "media" | "location" | "reaction" | "artifact";
   photonOrigin?: { personId:string; spaceId:string; senderId:string; projectId:string; sentAt:string };
   replyTo?: string;
   notification?: { runId: string; purpose: "approval" | "result" };

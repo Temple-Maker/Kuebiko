@@ -105,16 +105,60 @@ const pacific = new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
 });
 
-function summary({ items, settings: s }: Profile) {
+function followStatus(s: Profile["settings"]) {
   const mode = !s.enabled ? "paused" : s.snoozeUntil > Date.now()
     ? "snoozed until " + pacific.format(s.snoozeUntil) + " Pacific"
     : "on";
+  return "Follow-ups are " + mode + ".";
+}
+
+function summary({ items, settings: s }: Profile) {
   return [
     items.length ? "Here’s what I remember." : "I haven’t saved any chat preferences yet.",
     ...items.map(({ id, value }) => id + ". " + value),
-    "Follow-ups are " + mode + ". Quiet hours are " +
+    followStatus(s) + " Quiet hours are " +
       clock(s.quietStart) + " to " + clock(s.quietEnd) + " Pacific.",
   ].join("\n");
+}
+
+type FollowRequest = "pause" | "resume" | "status" | "duration" | { minutes: number };
+
+// Match the whole request. Singular follow-ups and named reminders belong
+// to other handlers. Authentication always uses the original message.
+function followRequest(raw: string): FollowRequest | undefined {
+  if (raw.length > 500 || /[\p{C}\p{Zl}\p{Zp}]/u.test(raw)) return;
+  const text = raw.trim().toLowerCase()
+    .replaceAll("’", "'").replace(/[‐‑]/g, "-").replace(/ +/g, " ")
+    .replace(/[.!?]$/, "").replace(/,? (?:please|thanks|thank you)$/, "")
+    .replace(/^(?:please,? )?(?:(?:could|can|would|will) (?:you|we) (?:please )?|you can )?/, "")
+    .replace(/\b(?:(?:my|your|the) )?(?:(?:(?:automatic|automated|proactive) )?follow[ -]?ups|(?:automatic|automated|proactive) check[ -]?ins)\b/, "follow-ups");
+
+  if (
+    /^are follow-ups (?:still )?(?:on|off|active|enabled|disabled|paused|snoozed|on hold)$/.test(text) ||
+    /^(?:follow-ups status|what(?:'s| is) the status of follow-ups|are you still sending me follow-ups)$/.test(text)
+  ) return "status";
+
+  if (
+    /^(?:(?:pause|stop|disable|stop sending me|hold off on|take a break from) follow-ups|put follow-ups on hold|(?:turn|switch) (?:off follow-ups|follow-ups off)|stop (?:checking in|following up)(?: with me)?)(?: for (?:now|a bit|a while))?$/.test(text)
+  ) return "pause";
+
+  if (
+    /^(?:resume|enable|restart|start sending me|bring back) follow-ups(?: again| now)?$/.test(text) ||
+    /^(?:turn|switch) (?:follow-ups (?:back )?on|(?:back )?on follow-ups)(?: now)?$/.test(text) ||
+    /^i(?:'m| am) ready for follow-ups again$/.test(text) ||
+    /^start (?:checking in|following up)(?: with me)? again(?: now)?$/.test(text)
+  ) return "resume";
+
+  if (text === "snooze follow-ups") return { minutes: 1440 };
+  if (/^snooze follow-ups for (?:now|a bit|a while)$/.test(text)) return "duration";
+  const timed = /^(?:snooze|pause) follow-ups (?:for )?(\d+|a|an|one|two|three|four|five|ten|fifteen|thirty) (minute|hour|day)s?$/.exec(text);
+  if (!timed) return;
+  const amounts: Record<string, number> = {
+    a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10, fifteen: 15, thirty: 30,
+  };
+  const count = amounts[timed[1]] ?? Number(timed[1]);
+  const minutes = count * (timed[2] === "day" ? 1440 : timed[2] === "hour" ? 60 : 1);
+  return minutes >= 1 && minutes <= 43200 ? { minutes } : "duration";
 }
 
 function parseHour(text: string) {
@@ -245,7 +289,7 @@ export function handleProfileText(text: string, ctx: Context): string | undefine
   const view = /^(?:(?:(?:show|view) (?:me )?)?my (?:profile|preferences)|what (?:do you remember about me|are my preferences))\??$/i.test(command);
   const remember = /^remember that\b/i.test(command);
   const forget = /^forget (?:my preferences|preference #?([1-9]\d*)|(?:that i (?:prefer|like|enjoy|love)|my preference for) (.+))$/i.exec(command);
-  const follow = /^(pause|stop|resume|snooze) (?:my )?follow[ -]?ups\b(.*)$/is.exec(command);
+  const follow = followRequest(text);
   const quiet = /^(?:set )?(?:my )?quiet hours\b(.*)$/is.exec(command);
   const control = view || forget || follow || quiet;
   const parts = control ? [] : clauses(text);
@@ -257,6 +301,9 @@ export function handleProfileText(text: string, ctx: Context): string | undefine
     if (quietLearning && !facts.length) return;
     if (ctx.by !== "web" && !verifiedMailRequest(text, ctx))
       return "Use your private chat or paired phone to manage your profile.";
+    if (follow === "status") return followStatus(load().settings);
+    if (follow === "duration")
+      return "How long should I hold follow-ups? I can snooze them for a minute to 30 days.";
     if (view || (quiet && !quiet[1].trim())) return summary(load());
     if (!control) {
       if (!facts.length)
@@ -291,22 +338,15 @@ export function handleProfileText(text: string, ctx: Context): string | undefine
       });
     }
     if (follow) {
-      const mode = follow[1].toLowerCase();
-      const duration = /^(?:for )?([1-9]\d*) (minute|hour|day)s?$/i.exec(follow[2].trim());
-      const minutes = duration
-        ? Number(duration[1]) * (/day/i.test(duration[2]) ? 1440 : /hour/i.test(duration[2]) ? 60 : 1)
-        : 1440;
-      if ((follow[2].trim() && (mode !== "snooze" || !duration)) || minutes > 43200)
-        return "Try “pause follow-ups”, “resume follow-ups” or “snooze follow-ups for 2 hours” (up to 30 days).";
       return change(ctx, ({ settings }) => {
-        if (mode === "snooze") {
+        if (typeof follow === "object") {
           if (!settings.enabled) return "Your follow-ups are already paused.";
-          settings.snoozeUntil = Date.now() + minutes * 60_000;
+          settings.snoozeUntil = Date.now() + follow.minutes * 60_000;
           return "I’ll hold follow-ups until " + pacific.format(settings.snoozeUntil) + " Pacific.";
         }
         settings.snoozeUntil = 0;
-        settings.enabled = mode === "resume";
-        return settings.enabled ? "Follow-ups are back on." : "Follow-ups paused. Say “resume follow-ups” when you’re ready.";
+        settings.enabled = follow === "resume";
+        return settings.enabled ? "Follow-ups are back on." : "I’ve paused follow-ups until you’re ready to resume.";
       });
     }
   } catch {

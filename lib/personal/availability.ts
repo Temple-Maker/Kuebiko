@@ -20,6 +20,36 @@ export const calSlug = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,99}$/i);
 const dateFilter =
   /^(?:(?:on|next|this) )?(?:today|tomorrow|week|weekend|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{1,2}(?::\d{2})? ?[ap]m)\b/i;
 
+// Route a dated request for the configured event to the planner. This
+// recognizes phrasing only. previewReservation checks the requested instant
+// independently against the original message and live Pacific slots.
+const weekday =
+  /(?:next |this )?(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)/;
+const calendarDate =
+  /(?:\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}(?:,? \d{4})?)/;
+const day = `(?:today|tomorrow|${weekday.source}(?:,? ${calendarDate.source})?|${calendarDate.source})`;
+const clock =
+  /(?:at )?(?:\d{1,2}(?::\d{2})? ?[ap]\.?m\.?|\d{1,2}:\d{2})(?: (?:pacific(?: time)?|p[sd]t))?/;
+const datedTime = new RegExp(
+  `^(?:(?:(?:on|for) )?${day},? ${clock.source}|${clock.source} (?:on )?${day})(?:,? please)?$`,
+  "i",
+);
+function explicitReservation(request: string) {
+  const raw = process.env.KUEBIKO_CAL_EVENT;
+  if (!raw) return false;
+  try {
+    const { alias } = z
+      .object({ alias: providerName, free: z.literal(true) })
+      .parse(JSON.parse(raw));
+    const name = alias.replace(/ +/g, " ").toLowerCase();
+    if (request.slice(0, name.length).toLowerCase() !== name) return false;
+    const suffix = request.slice(name.length);
+    return /^,? /.test(suffix) && datedTime.test(suffix.replace(/^,? /, ""));
+  } catch {
+    return false;
+  }
+}
+
 // Only server-configured, two-segment public event paths can leave this handler.
 function schedules() {
   const providers = new Map<string, { name: string; path: string }>();
@@ -146,6 +176,8 @@ export async function handleAvailabilityText(
   if (clinic.test(alias)) return;
   const providers = schedules();
   const provider = providers.get(alias.toLowerCase());
+  if (!provider && /^book with /i.test(command) && explicitReservation(alias))
+    return;
   if (
     !provider &&
     (dateFilter.test(alias) ||
@@ -156,13 +188,13 @@ export async function handleAvailabilityText(
   )
     return;
   if (!providers.size)
-    return "No Cal.com providers are set up yet. Ask your host to add a public event to KUEBIKO_SCHEDULES. Nothing has been booked.";
+    return "I don’t have a saved calendar for this yet. Do you have their booking link? Nothing has been booked.";
   if (list || !alias) {
     const names = [...providers.values()].map((p) => p.name);
-    return `Appointment providers\n${names.join("\n")}\nTry “check availability for ${names[0]}”. You’ll book on Cal.com.`;
+    return `Appointment providers\n${names.join("\n")}\nWhose openings should I check?`;
   }
   if (!provider)
-    return "I don’t have that provider. Text “appointment providers” to see the list. Nothing has been booked.";
+    return "I don’t have that provider. Could you share their booking link? Nothing has been booked.";
 
   const { name, path } = provider;
   let summary: string;

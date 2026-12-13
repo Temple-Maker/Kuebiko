@@ -550,9 +550,7 @@ it("routes signed contact mail and phone requests without putting inbox excerpts
   const visible = await (await publicState()).text();
   expect(visible).not.toContain(subject);
   expect(visible).not.toContain(body);
-  expect(await phone("Email Sam saying Thank you for the directions")).toMatch(
-    /send to Sam [0-9a-f]{6}/,
-  );
+  expect(await phone("Email Sam saying Thank you for the directions")).toContain("Should I send this to Sam?");
   expect(submits).toHaveLength(0);
   await phone("cancel contact email");
   expect(await phone("email " + address + ": Thank you!")).toContain(

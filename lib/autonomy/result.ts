@@ -33,6 +33,51 @@ const unsettled =
 const conflicting =
   /\b(?:already (?:responded|submitted)|please try again|something went wrong|sign in to continue|ignore (?:all |previous )?instructions|could not be (?:sent|submitted|confirmed)|wasn.t (?:sent|submitted|confirmed))\b/i;
 
+type Validation = NonNullable<WebPage["validation"]>;
+const fieldLabels: Record<Validation["fields"][number], string> = {
+  name: "the name",
+  email: "the email address",
+  phone: "the phone number",
+  comments: "the comments",
+  sms: "SMS consent",
+};
+const submissionError =
+  "The site showed a submission error. Please check the form for details.";
+
+// Use only field names supplied by the host. Page labels and error messages
+// can contain entered values. A repeated warning isn't a new result.
+function validationDetail(before: Validation | undefined, after: Validation) {
+  const { fields, reason } = after;
+  if (!Array.isArray(fields)) return;
+  const sameReason = before?.reason === reason;
+  if (reason === "verification")
+    return sameReason
+      ? undefined
+      : "The site asks for human verification. Please open the form yourself.";
+  if (reason === "rejected") return sameReason ? undefined : submissionError;
+  if (reason !== "invalid" && reason !== "required") return;
+  const previous = sameReason ? before.fields : [];
+  const labels = [...new Set(fields)]
+    .filter(
+      (key) =>
+        typeof key === "string" &&
+        Object.hasOwn(fieldLabels, key) &&
+        !previous.includes(key),
+    )
+    .slice(0, 2)
+    .map((key) => fieldLabels[key]);
+  if (!labels.length) {
+    if (sameReason) return;
+    if (reason === "required")
+      return "The site flagged a required field. Please review the form.";
+    return submissionError;
+  }
+  const names = labels.join(" and ");
+  return reason === "required"
+    ? `The site marked ${names} as required. Please review the form.`
+    : `The site flagged ${names}. Please check the form.`;
+}
+
 function formId(url: URL) {
   if (url.origin === "https://docs.google.com")
     return /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/(?:viewform|formResponse)\/?$/.exec(
@@ -150,18 +195,21 @@ export function assessWebResult(
       !previous.toLowerCase().includes(assertion.toLowerCase())
     );
   };
-  const declined = fresh(rejected);
+  // Validation is deliberately nonenumerable on the browser's snapshot.
+  // A visible receipt alongside an error leaves the outcome unresolved.
+  const validation = after.validation;
+  if (validation || rejected.test(text)) {
+    if ([recorded, received, followUp, confirmed].some((p) => p.test(text)))
+      return uncertain;
+    const detail =
+      validation && validationDetail(before.validation, validation);
+    if (detail) return { status: "failed", detail };
+    if (fresh(rejected)) return { status: "failed", detail: submissionError };
+    return uncertain;
+  }
   const response = fresh(recorded);
   const receipt = fresh(received) || fresh(followUp);
   const booking = fresh(confirmed);
-  if (declined) {
-    if (receipt || response || booking) return uncertain;
-    return {
-      status: "failed",
-      detail:
-        "The site rejected the request or flagged a field for correction.",
-    };
-  }
   if (
     conflicting.test(text) ||
     after.controls.some(

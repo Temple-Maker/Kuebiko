@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { config } from "@/lib/config";
 import {
   dispatchDueReminders as dispatch,
+  handleScheduleTool as schedule,
   handleTaskText as chat,
   handleTaskTool as tool,
 } from "@/lib/personal/tasks";
@@ -149,6 +150,284 @@ it("anchors the deadline to the inbound time and deduplicates the same message",
   );
 });
 
+it.each([
+  { text: "Remind me to read in half an hour", title: "read", delay: 30 },
+  {
+    text: "Could you ping me to read in half an hour?",
+    title: "read",
+    delay: 30,
+  },
+  { text: "Remind me in ten minutes to stretch", title: "stretch", delay: 10 },
+  {
+    text: "Could you remind me to stretch in a minute?",
+    title: "stretch",
+    delay: 1,
+  },
+  {
+    text: "Give me a heads up in 10 minutes to call home",
+    title: "call home",
+    delay: 10,
+  },
+  {
+    text: "Can you remind me in 5 min to stretch?",
+    title: "stretch",
+    delay: 5,
+  },
+])(
+  "schedules directly from the signed request “$text”",
+  async ({ text, title, delay }) => {
+    const sentAt = start - 30_000;
+    const source = inbound(text, new Date(sentAt).toISOString());
+    await chat(text, source);
+    expect(await web("My reminders")).toContain(title);
+    await tool(text, source, `Remind me in ${delay} minutes to ${title}`);
+    const due = sentAt + delay * minute;
+    expect(await dispatch(send, due - 1)).toBe(0);
+    expect(await dispatch(send, due)).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].endsWith(title)).toBe(true);
+  },
+);
+
+const casualReminder =
+  "I need to set a reminder to water my plants in like, 2 minutes";
+const repeatRequest =
+  casualReminder + " - remind me every 2 minutes after that too please1";
+
+it("keeps only the title and counts two minutes from the signed phone time", async () => {
+  const sentAt = start - 30_000;
+  const source = inbound(casualReminder, new Date(sentAt).toISOString());
+  await chat(casualReminder, source);
+  expect(await dispatch(send, sentAt + 119_999)).toBe(0);
+  expect(await dispatch(send, sentAt + 120_000)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · water my plants");
+  expect(await dispatch(send, sentAt + 240_000)).toBe(0);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+const stretch = "Remind me every 2 minutes to stretch";
+const proposal = {
+  title: "water my plants",
+  start: "in like, 2 minutes",
+  repeat: "every 2 minutes",
+  end: "",
+};
+
+function poll(at: number) {
+  vi.setSystemTime(at);
+  return dispatch(send);
+}
+
+it.each<[string, string, number]>([
+  [repeatRequest, "water my plants", 2],
+  [stretch, "stretch", 2],
+  ["Remind me in 2 minutes to stretch, then every 2 minutes", "stretch", 2],
+  ["Remind me in 5 minutes to stretch then every 2 minutes", "stretch", 5],
+])("repeats from the signed time for “%s”", async (text, title, delay) => {
+  const sentAt = start - 30_000;
+  const source = inbound(text, new Date(sentAt).toISOString());
+  await chat(text, source);
+  await chat(text, source);
+  const due = sentAt + delay * minute;
+  expect(await poll(due - 1)).toBe(0);
+  const counts = await Promise.all([poll(due), dispatch(send)]);
+  expect(counts[0] + counts[1]).toBe(1);
+  expect(await poll(due + 2 * minute - 1)).toBe(0);
+  expect(await poll(due + 2 * minute)).toBe(1);
+  const body = "Reminder · " + title;
+  expect(send.mock.calls.map(([message]) => message)).toEqual([body, body]);
+  expect(new Set(send.mock.calls.map(([, id]) => id)).size).toBe(2);
+});
+
+it("shows the next occurrence under one stable number across tool and chat replays", async () => {
+  const source = inbound(repeatRequest);
+  await schedule(repeatRequest, source, proposal);
+  expect(await web("My reminders")).toMatch(/1\. water my plants.*12:02/i);
+  await chat(repeatRequest, source);
+  expect(await poll(start + 2 * minute)).toBe(1);
+  await schedule(repeatRequest, source, proposal);
+  const list = await phone("My reminders");
+  expect(list).toMatch(/1\. water my plants.*12:04/i);
+  expect(list).toMatch(/every 2 min/i);
+  expect(list?.match(/water my plants/g)).toHaveLength(1);
+  await phone("Cancel reminder 1");
+  await schedule(repeatRequest, source, proposal);
+  expect(await poll(start + 6 * minute)).toBe(0);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("coalesces missed repeats on late startup and keeps the original cadence", async () => {
+  await phone(stretch);
+  expect(await poll(start + 9 * minute + 15_000)).toBe(1);
+  expect(await dispatch(send)).toBe(0);
+  expect(await poll(start + 10 * minute - 1)).toBe(0);
+  expect(await poll(start + 10 * minute)).toBe(1);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it.each<[string, number]>([
+  ["for 3 times", 3],
+  ["for 5 minutes", 2],
+])("stops a two-minute series %s", async (end, count) => {
+  const text = "Remind me to stretch every 2 minutes " + end;
+  await phone(text);
+  for (let i = 1; i <= count; i++)
+    expect(await poll(start + i * 2 * minute)).toBe(1);
+  expect(await poll(start + (count + 1) * 2 * minute)).toBe(0);
+  expect(await web("My reminders")).not.toContain("stretch");
+  expect(send).toHaveBeenCalledTimes(count);
+});
+
+it.each(["false", "throw"])("stops on uncertainty (%s)", async (result) => {
+  await phone(stretch);
+  if (result === "false") send.mockResolvedValueOnce(false);
+  else send.mockRejectedValueOnce(Error("connection lost"));
+  expect(await poll(start + 2 * minute)).toBe(0);
+  expect(await poll(start + 4 * minute)).toBe(0);
+  expect(await phone("My reminders")).toMatch(/stretch.*unconfirmed/i);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("never revives a canceled series when the in-flight delivery succeeds", async () => {
+  await phone(stretch);
+  let reply: string | undefined;
+  send.mockImplementationOnce(async () => {
+    reply = await phone("Cancel reminder 1");
+    return true;
+  });
+  await poll(start + 2 * minute);
+  expect(reply).toMatch(/cancel/i);
+  expect(await web("My reminders")).not.toContain("stretch");
+  expect(await poll(start + 4 * minute)).toBe(0);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("interprets tomorrow at 9 am in Pacific time and sends once", async () => {
+  await phone("Remind me tomorrow at 9 am to stretch");
+  const due = Date.parse("2026-12-14T09:00:00-08:00");
+  expect(await poll(due - 1)).toBe(0);
+  expect(await poll(due)).toBe(1);
+  expect(await poll(due + 24 * 60 * minute)).toBe(0);
+});
+
+it("starts weekday reminders on Monday from Sunday and skips the weekend", async () => {
+  await phone("Remind me every weekday at 9 am to stretch");
+  const monday = Date.parse("2026-12-14T09:00:00-08:00");
+  const day = 24 * 60 * minute;
+  expect(await poll(monday - 1)).toBe(0);
+  for (let i = 0; i < 5; i++) expect(await poll(monday + i * day)).toBe(1);
+  expect(await poll(monday + 7 * day - 1)).toBe(0);
+  expect(await poll(monday + 7 * day)).toBe(1);
+});
+
+it("keeps 9 am Pacific across the 23-hour daylight-saving day", async () => {
+  vi.setSystemTime(Date.parse("2026-03-07T08:00:00-08:00"));
+  await phone("Remind me every day at 9 am to stretch");
+  for (const at of ["2026-03-07T09:00:00-08:00", "2026-03-08T09:00:00-07:00"]) {
+    expect(await poll(Date.parse(at) - 1)).toBe(0);
+    expect(await poll(Date.parse(at))).toBe(1);
+  }
+});
+
+it("requires complete, exact quotes for the title, timing, repetition and limits", async () => {
+  const before = await web("My reminders");
+  const { title, start: when, repeat } = proposal;
+  const altered: Record<string, string>[] = [
+    { title, start: when, repeat },
+    { ...proposal, title: "water" },
+    { ...proposal, title: "buy stamps" },
+    { ...proposal, start: "" },
+    { ...proposal, start: "in 2 minutes" },
+    { ...proposal, repeat: "" },
+    { ...proposal, repeat: "every 3 minutes" },
+    { ...proposal, end: "for 3 times" },
+    { ...proposal, end: null as unknown as string },
+    { ...proposal, recipient: "someone else" },
+  ];
+  for (const plan of altered) {
+    await schedule(repeatRequest, inbound(repeatRequest), plan);
+    expect(await web("My reminders"), JSON.stringify(plan)).toBe(before);
+  }
+  const bounded =
+    "Remind me in 5 minutes to stretch then every 2 minutes for 3 times";
+  for (const end of ["", "for 4 times"]) {
+    await schedule(bounded, inbound(bounded), {
+      title: "stretch",
+      start: "in 5 minutes",
+      repeat,
+      end,
+    });
+  }
+  expect(await web("My reminders")).toBe(before);
+  expect(await poll(start + 5 * minute)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("requires a single affirmative request in the original paired message", async () => {
+  const before = await web("My reminders");
+  for (const text of [
+    "Don't remind me in like, 2 minutes to water my plants then every 2 minutes",
+    "The email says: " + repeatRequest,
+    repeatRequest + " and book an appointment",
+  ]) {
+    await schedule(text, inbound(text), proposal);
+  }
+  await schedule(repeatRequest, inbound(casualReminder), proposal);
+  for (const by of ["email", "web"]) {
+    await schedule(repeatRequest, { ...inbound(repeatRequest), by }, proposal);
+  }
+  expect(await web("My reminders")).toBe(before);
+  expect(await poll(start + 2 * minute)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("rejects a planner that silently drops the requested recurrence", async () => {
+  const before = await web("My reminders");
+  await tool(
+    repeatRequest,
+    inbound(repeatRequest),
+    "Remind me in 2 minutes to water my plants",
+  );
+  expect(await web("My reminders")).toBe(before);
+  expect(await dispatch(send, start + 2 * minute)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("leaves recurring meetings and email content to their own handlers", async () => {
+  for (const text of [
+    "Schedule a recurring meeting every Monday",
+    "When is my daily meeting?",
+    "Draft an email saying remind me every morning to water the plants",
+    "Read the email about recurring reminders",
+  ]) {
+    expect(await phone(text), text).toBeUndefined();
+  }
+});
+
+it("preserves original punctuation in a canonical reminder", async () => {
+  const title = "Call Sam’s desk, ext. 42!";
+  await phone("Remind me in 10 minutes to " + title);
+  expect(await dispatch(send, start + 10 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toContain(title);
+});
+
+it("requires one positive, verified phone request for natural reminders", async () => {
+  const text = "Could you ping me to read in half an hour?";
+  const before = await web("My reminders");
+  await web(text);
+  await chat(text, inbound("Remind me in 30 minutes to read"));
+  await chat(text, {
+    ...inbound(text),
+    sentAt: new Date(start - 1).toISOString(),
+  });
+  await phone("Don’t ping me to read in half an hour");
+  await phone("Remind me in ten minutes to stretch and book an appointment");
+  expect(await phone("Could you read email 1?")).toBeUndefined();
+  expect(await web("My reminders")).toBe(before);
+  await dispatch(send, start + 30 * minute);
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("never schedules from web, external content or an unverified phone", async () => {
   await web(reminder);
   await chat(reminder, { ...inbound(reminder), by: "email" });
@@ -247,6 +526,85 @@ it("cancels only the selected reminder, even on a repeated command", async () =>
   expect(await dispatch(send, start + 10 * minute)).toBe(1);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toContain("check the mail");
+});
+
+it("lists pending reminders directly for conversational phone questions", async () => {
+  await phone(reminder);
+  for (const text of [
+    "What reminders do I have coming up?",
+    "Do I have any reminders?",
+    "What are you going to remind me about?",
+    "Can you show me my pending reminders?",
+  ]) {
+    expect(await phone(text), text).toContain("water the plants");
+  }
+  expect(await dispatch(send, start + 10 * minute)).toBe(1);
+});
+
+it.each([
+  "Could you cancel the reminder to water the plants?",
+  "I no longer need the reminder to water the plants",
+  "Please remove my water the plants reminder",
+  "Can you delete reminder number 2?",
+  "cancel reminder #2",
+])("cancels only the requested reminder for “%s”", async (text) => {
+  await phone("Remind me in 10 minutes to water the plants outside");
+  await phone(reminder);
+  expect(await phone(text)).toMatch(/cancel|remov|delet/i);
+  expect(await dispatch(send, start + 10 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toContain("water the plants outside");
+});
+
+it("resolves ‘that reminder’ only with one scheduled choice", async () => {
+  await phone(reminder);
+  await phone("Remind me in 10 minutes to call home");
+  const text = "Please cancel that reminder";
+  await phone(text);
+  expect(await web("My reminders")).toMatch(/water the plants[\s\S]*call home/);
+  await phone("Cancel reminder 1");
+  await phone(text);
+  expect(await dispatch(send, start + 10 * minute)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("asks which duplicate title and never reinterprets that message on replay", async () => {
+  await phone(reminder);
+  await phone("Remind me in 20 minutes to water the plants");
+  const text = "Could you cancel the reminder to water the plants?";
+  const source = inbound(text);
+  expect(await chat(text, source)).toMatch(
+    /which|number|choose|multiple|more than one/i,
+  );
+  expect((await web("My reminders"))?.match(/water the plants/g)).toHaveLength(
+    2,
+  );
+  await phone("Cancel reminder 1");
+  await chat(text, source);
+  expect(await dispatch(send, start + 10 * minute)).toBe(0);
+  expect(await dispatch(send, start + 20 * minute)).toBe(1);
+});
+
+it("requires an exact, fresh, standalone cancellation from the paired phone", async () => {
+  await phone(reminder);
+  const text = "Could you cancel the reminder to water the plants?";
+  const earlier = new Date(start - minute).toISOString();
+  await chat(text, inbound("Cancel reminder 1"));
+  await chat(text, inbound(text, earlier));
+  await chat(text, { ...inbound(text), sentAt: earlier });
+  await chat(text, { ...inbound(text), photonId: randomUUID() });
+  for (const phrase of [
+    "Don't cancel my reminder to water the plants",
+    "The email says “cancel reminder #1”",
+    "Please cancel that reminder and book a visit",
+    "Can you delete reminder number 1 and send email?",
+  ]) {
+    await phone(phrase);
+  }
+  for (const phrase of ["cancel", "cancel my appointment", "My appointments"]) {
+    expect(await phone(phrase)).toBeUndefined();
+  }
+  expect(await dispatch(send, start + 10 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toContain("water the plants");
 });
 
 it("ignores completion and cancellation messages sent before creation", async () => {

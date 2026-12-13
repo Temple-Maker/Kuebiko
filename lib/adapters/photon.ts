@@ -1,58 +1,101 @@
+import { locationLogText } from "../personal/location";
 import { Photon } from "@photon-ai/api";
 import { config } from "../config";
 import { read, update, id, now, type Message } from "../store";
 
+import { threadedTextBody } from "./photon-rich";
+import { photonParts } from "./photon-links";
+
 export async function sendPhoton(
   text: string,
   key = id("msg"),
-  links: Pick<Message, "notification" | "replyTo"> = {},
+  links: Pick<
+    Message,
+    "notification" | "replyTo" | "privateKind" | "phoneOffer" | "callbackOffer"
+  > = {},
 ) {
-  const senderId = process.env.PHOTON_SENDER_ID || read().photonSpace?.senderId;
-  const spaceId = config.photon.spaceId || read().photonSpace?.spaceId;
+  const phone = read().photonSpace;
+  const senderId = process.env.PHOTON_SENDER_ID || phone?.senderId;
+  const spaceId = config.photon.spaceId || phone?.spaceId;
   const mocked = config.photon.mock || !spaceId || !senderId;
-  update((db) =>
-    db.messages.push({
-      id: key,
-      channel: "photon",
-      direction: "out",
-      text,
-      at: now(),
-      mocked,
-      ...links,
-    }),
-  );
-  if (mocked || !senderId || !spaceId) return;
-  const client = new Photon({
-    headers: {
-      Authorization: `Bearer ${config.photon.apiKey}`,
-      "Photon-Version": "2026-07-01",
-    },
-  });
-  try {
-    const sent = await client.projects.sendMessage({
-      path: { id: config.photon.projectId },
-      headers: { idempotencyKey: key },
-      body: {
-        spaceId,
-        senderId,
-        content: { type: "text", format: "plain", text },
-      },
-    });
-    // A provider ID confirms acceptance only. Check delivery separately.
-    const providerId = sent?.id;
-    if (typeof providerId === "string" && providerId)
-      update((db) => {
-        const msg = db.messages.find(
-          (m) => m.direction === "out" && m.id === key,
-        );
-        if (msg) msg.providerId = providerId;
+  const rich = process.env.KUEBIKO_RICH_MESSAGES === "1";
+  const parts =
+    rich && !links.privateKind && !links.notification
+      ? photonParts(text, key, config.appUrl)
+      : [{ text, key }];
+  const client = mocked
+    ? undefined
+    : new Photon({
+        retry: false,
+        telemetry: false,
+        headers: {
+          Authorization: "Bearer " + config.photon.apiKey,
+          "Photon-Version": "2026-07-01",
+        },
       });
-  } catch {
-    update((db) => {
-      const msg = db.messages.find((m) => m.id === key);
-      if (msg) msg.failed = true;
+  for (const part of parts) {
+    const first = part.key === key;
+    // Claim every part before contacting Photon. A timeout must not replay
+    // the already-sent answer, or leak a second copy of a private summary.
+    const claimed = update((db) => {
+      if (db.messages.some((m) => m.id === part.key)) return false;
+      db.messages.push({
+        id: part.key,
+        channel: "photon",
+        direction: "out",
+        at: now(),
+        mocked,
+        text:
+          links.privateKind === "media"
+            ? "[Private attachment reply]"
+            : part.text,
+        ...(first ? links : {}),
+      });
+      return true;
     });
-    console.error("Photon delivery failed. Check the dashboard.");
+    if (!claimed) return;
+    if (!client || !spaceId || !senderId) continue;
+    try {
+      const body = rich
+        ? threadedTextBody(spaceId, senderId, part.text, links.replyTo)
+        : {
+            spaceId,
+            senderId,
+            content: {
+              type: "text" as const,
+              format: "plain" as const,
+              text: part.text,
+            },
+          };
+      if (!body) throw Error("No pinned recipient");
+      const sent = await client.projects.sendMessage({
+        path: { id: config.photon.projectId },
+        headers: { idempotencyKey: part.key },
+        body,
+      });
+      const providerId = sent?.id;
+      if (
+        typeof providerId !== "string" ||
+        !providerId ||
+        sent.status === "failed"
+      )
+        throw Error("No provider acceptance");
+      update((db) => {
+        const row = db.messages.find(
+          (m) => m.direction === "out" && m.id === part.key,
+        );
+        if (row) row.providerId = providerId;
+      });
+    } catch {
+      update((db) => {
+        const row = db.messages.find(
+          (m) => m.direction === "out" && m.id === part.key,
+        );
+        if (row) row.failed = true;
+      });
+      console.error("Photon delivery unconfirmed. Check the dashboard.");
+      return;
+    }
   }
 }
 
@@ -61,6 +104,7 @@ export type PhotonEvent = {
   data?: {
     projectId?: string;
     object?: {
+      parentMessageId?: string;
       createdAt?: string;
       id?: string;
       space?: { id?: string; kind?: string; participantIds?: string[] };
@@ -76,7 +120,8 @@ export type PhotonEvent = {
 // recipient from an arbitrary inbound event, even with a valid webhook signature.
 export function recordPhotonInbound(evt: PhotonEvent) {
   const msg = evt.data?.object;
-  const text = msg?.content?.text?.trim();
+  const text =
+    typeof msg?.content?.text === "string" ? msg.content.text.trim() : "";
   if (
     evt.type !== "message.received" ||
     !text ||
@@ -121,12 +166,20 @@ export function recordPhotonInbound(evt: PhotonEvent) {
     )
       return;
     db.photonSpace = { spaceId, senderId, personId: msg.sentBy?.id };
+    const logged = locationLogText(text, key);
     db.messages.push({
       id: key,
       channel: "photon",
       direction: "in",
-      photonOrigin:{personId:msg.sentBy!.id!,spaceId,senderId,projectId: config.photon.projectId, sentAt:msg.createdAt ?? ""},
-      text,
+      photonOrigin: {
+        personId: msg.sentBy!.id!,
+        spaceId,
+        senderId,
+        projectId: config.photon.projectId,
+        sentAt: msg.createdAt ?? "",
+      },
+      text: logged,
+      ...(logged !== text ? { privateKind: "location" as const } : {}),
       at: now(),
     });
     return text;

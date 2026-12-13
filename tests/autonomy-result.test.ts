@@ -31,6 +31,19 @@ const review = page(
   [confirm],
 );
 
+type Validation = NonNullable<WebPage["validation"]>;
+function flagged(
+  reason: Validation["reason"],
+  fields: Validation["fields"],
+  snapshot = contact,
+): WebPage {
+  // Match the browser's host-only property, absent from serialized snapshots.
+  return Object.defineProperty({ ...snapshot }, "validation", {
+    value: { reason, fields },
+    enumerable: false,
+  });
+}
+
 it("recognizes a new Google Forms receipt for the same form only", () => {
   const result = assess(survey, recorded, send, "submit");
   expect(result.status).toBe("succeeded");
@@ -100,6 +113,150 @@ it.each([
   const after = page(message, [request]);
   expect(assess(contact, after, request, "book").status).toBe("failed");
   expect(assess(after, after, request, "book").status).toBe("uncertain");
+});
+
+it.each([
+  ["name", "the name"],
+  ["email", "the email address"],
+  ["phone", "the phone number"],
+  ["comments", "the comments"],
+  ["sms", "SMS consent"],
+] as const)(
+  "uses a fixed description for a newly flagged %s field",
+  (field, label) => {
+    const after = flagged(
+      "invalid",
+      [field],
+      page("Please enter a valid value. Taylor Smith, taylor@example.org", [
+        request,
+      ]),
+    );
+    expect(assess(contact, after, request, "submit")).toEqual({
+      status: "failed",
+      detail: `The site flagged ${label}. Please check the form.`,
+    });
+  },
+);
+
+it("names at most two distinct required fields without suggesting consent", () => {
+  const after = flagged("required", [
+    "sms",
+    "sms",
+    "phone",
+    "name",
+    "comments",
+  ]);
+  expect(assess(contact, after, request, "book")).toEqual({
+    status: "failed",
+    detail:
+      "The site marked SMS consent and the phone number as required. Please review the form.",
+  });
+});
+
+it("gives a next step for generic rejection, missing fields or human verification", () => {
+  for (const [reason, pattern] of [
+    ["rejected", /submission error.*check the form/i],
+    ["invalid", /check the form/i],
+    ["required", /required field.*review the form/i],
+    ["verification", /human verification.*yourself/i],
+  ] as const) {
+    const result = assess(contact, flagged(reason, []), request, "submit");
+    expect(result.status).toBe("failed");
+    expect(result.detail).toMatch(pattern);
+    expect(result.detail).not.toMatch(
+      /submitted|sent|received|try again|captcha|bot/i,
+    );
+  }
+});
+
+it("ignores repeated, reordered or resolved warnings and reports just the new fields", () => {
+  const before = flagged("invalid", ["phone", "email"]);
+  for (const after of [
+    flagged("invalid", ["email", "phone", "email"]),
+    flagged("invalid", ["phone"]),
+    contact,
+  ])
+    expect(assess(before, after, request, "submit").status).toBe("uncertain");
+  const changed = flagged("invalid", ["phone", "comments"]);
+  expect(assess(before, changed, request, "submit").detail).toBe(
+    "The site flagged the comments. Please check the form.",
+  );
+});
+
+it("distinguishes a changed warning from a repeated one", () => {
+  const warning = flagged("verification", []);
+  expect(assess(warning, warning, request, "submit").status).toBe("uncertain");
+  const changed = assess(
+    flagged("required", ["email"]),
+    flagged("invalid", ["email"]),
+    request,
+    "submit",
+  );
+  expect(changed.status).toBe("failed");
+  expect(changed.detail).toContain("email address");
+  expect(changed.detail).not.toContain("required");
+  expect(
+    assess(warning, page("Request received."), request, "submit").status,
+  ).toBe("succeeded");
+});
+
+it("keeps conflicting receipts, confirmations and form errors uncertain", () => {
+  for (const [before, after, button, intent] of [
+    [
+      contact,
+      flagged("invalid", ["email"], page("Request received.")),
+      request,
+      "submit",
+    ],
+    [survey, flagged("rejected", [], recorded), send, "submit"],
+    [
+      review,
+      flagged(
+        "verification",
+        [],
+        page("Booking confirmed for Dec 14, 2026 at 9:30 AM."),
+      ),
+      confirm,
+      "book",
+    ],
+    [
+      flagged("required", ["sms"]),
+      flagged("required", ["sms"], page("Your request was received.")),
+      request,
+      "submit",
+    ],
+    [
+      page("This field is required.", [request]),
+      page("This field is required.\nRequest received."),
+      request,
+      "submit",
+    ],
+  ] as const) {
+    const result = assess(before, after, button, intent);
+    expect(result.status).toBe("uncertain");
+    expect(result.detail).not.toMatch(/received|confirmed|recorded|flagged/i);
+  }
+});
+
+it("does not trust field strings from the page or validation outside the original action", () => {
+  const unsafe = flagged("invalid", [
+    "__proto__",
+    "person@example.org",
+    "phone",
+  ] as Validation["fields"]);
+  expect(assess(contact, unsafe, request, "submit").detail).toBe(
+    "The site flagged the phone number. Please check the form.",
+  );
+  const foreign = flagged(
+    "required",
+    ["email"],
+    page("", [], "https://other.example.org"),
+  );
+  expect(assess(contact, foreign, request, "submit").status).toBe("uncertain");
+  expect(
+    assess(contact, unsafe, { ...request, ref: "stale" }, "submit").status,
+  ).toBe("uncertain");
+  expect(assess(contact, unsafe, request, "fill").status).toBe("uncertain");
 });
 
 it.each([

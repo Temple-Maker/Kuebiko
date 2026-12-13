@@ -84,7 +84,7 @@ try {
     if (origin === local) throw Error("No temporary HTTPS origin.");
   }
   Object.assign(process.env, {
-    KUEBIKO_AUTONOMY:"0",KUEBIKO_REMINDERS:"0",KUEBIKO_WEB_TASKS:"0",KUEBIKO_DIRECT_EMAIL:"0",
+    KUEBIKO_RICH_MESSAGES:"0",KUEBIKO_MEDIA:"0",KUEBIKO_AUTONOMY:"0",KUEBIKO_REMINDERS:"0",KUEBIKO_WEB_TASKS:"0",KUEBIKO_DIRECT_EMAIL:"0",
     KUEBIKO_WEB_SEARCH:"0",KUEBIKO_CAL_EVENT:"",KUEBIKO_CONTACTS:"",KUEBIKO_SITES:"",KUEBIKO_SCHEDULES:"",PRIMITIVE_ENDPOINT_ID:"",
     APP_URL: origin,
     DATA_DIR: temp,
@@ -227,7 +227,7 @@ try {
   }
   await check("pair " + process.env.PHOTON_PAIR_CODE, /No runs/);
   await check("What’s in my inbox?", /inbox/i);
-  await check("draft an email saying Please confirm the visit.", /send email/i);
+  await check("draft an email saying Please confirm the visit.", /should i (?:send|save)|send email/i);
   await check("send email", /local|delivered/i);
   await check("read email 1", /Please confirm the visit/);
   await check("send email", /no |isn’t|isn't|couldn|nothing|expired/i);

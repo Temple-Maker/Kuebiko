@@ -125,6 +125,212 @@ function sample() {
   const check = () => verifyConversation(db, run, "test-project", lookup);
   return { a, run, db, messages, remote, check, lookup };
 }
+
+function refreshPrompt(s: ReturnType<typeof sample>) {
+  s.messages[3].text = approvalPrompt(s.a, s.run);
+  s.remote[3].content.text = s.messages[3].text;
+}
+
+function likeSample(source: "webhook" | "poll" = "webhook") {
+  const s = sample();
+  s.a.allowLike = true;
+  refreshPrompt(s);
+  const local = s.messages[4];
+  local.id = s.a.photonReplyId = "tap";
+  local.text = "👍";
+  local.privateKind = "reaction";
+  local.reactionSource = source;
+  local.reactionTo = s.messages[3].providerId;
+  local.photonOrigin = {
+    personId: "tester",
+    senderId: "line",
+    spaceId: "home",
+    projectId: "test-project",
+    sentAt: when(10),
+  };
+  const tap = Object.assign(s.remote[4], {
+    id: local.id,
+    parentMessageId: local.reactionTo,
+    content: { type: "reaction", kind: "native", reaction: "like" },
+    timestamps: { receivedAt: when(10) },
+  });
+  return { ...s, local, tap };
+}
+
+it.each(["webhook", "poll"] as const)(
+  "verifies a native like from %s on the delivered zero-dollar review",
+  async (source) => {
+    const { check, lookup } = likeSample(source);
+    expect(await check()).toBe("verified");
+    expect(lookup.mock.calls.map(([id]) => id)).toEqual([
+      "first",
+      "offer",
+      "selected",
+      "ask",
+      "tap",
+      "result",
+    ]);
+  },
+);
+
+it("requires the review to have explicitly offered like approval", async () => {
+  for (const flag of [undefined, false]) {
+    const s = likeSample();
+    if (flag === undefined) delete s.a.allowLike;
+    else s.a.allowLike = flag;
+    refreshPrompt(s);
+    expect(await s.check()).not.toBe("verified");
+    expect(s.lookup).not.toHaveBeenCalled();
+  }
+});
+
+it("checks the age when Florence received the like, even on a longer approval window", async () => {
+  const s = likeSample("poll");
+  s.a.expiresAt = when(340);
+  s.a.decidedAt = when(311);
+  s.run.steps[2].at = when(311);
+  s.a.usedAt = when(312);
+  s.run.careReceipt!.at = when(313);
+  s.run.steps[3].at = when(314);
+  s.run.endedAt = when(315);
+  s.messages[5].at = when(316);
+  s.remote[5].createdAt = when(316);
+  s.remote[5].timestamps.deliveredAt = when(317);
+  s.local.at = when(309);
+  expect(await s.check()).toBe("verified");
+  s.lookup.mockClear();
+  s.local.at = when(310);
+  expect(await s.check()).not.toBe("verified");
+  expect(s.lookup).not.toHaveBeenCalled();
+});
+
+it("keeps a matching paid review verifiable only by its original text path", async () => {
+  function paid(s: ReturnType<typeof sample>) {
+    s.run.choreId = pay;
+    delete s.run.care;
+    delete s.run.careReceipt;
+    delete s.a.careHash;
+    s.run.receipt = {
+      ref: "PAY-EXAMPLE",
+      invoice: "BS-104",
+      amount: 45,
+      autopay: false,
+      at: when(13),
+    };
+    s.run.summary = "Confirmed PAY-EXAMPLE.";
+    s.run.steps[3].output = s.run.summary;
+    s.messages[5].text = s.run.summary;
+    s.remote[5].content.text = s.run.summary;
+    s.a.action = "payment";
+    s.a.amountUsd = 45;
+    refreshPrompt(s);
+  }
+  const typed = sample();
+  paid(typed);
+  expect(await typed.check()).toBe("verified");
+  const tap = likeSample();
+  paid(tap);
+  expect(await tap.check()).not.toBe("verified");
+  expect(tap.lookup).not.toHaveBeenCalled();
+});
+
+it("rejects invalid local like evidence before any provider lookup", async () => {
+  const mutations: Array<(s: ReturnType<typeof likeSample>) => void> = [
+    (s) => delete s.local.privateKind,
+    (s) => delete s.local.reactionSource,
+    (s) => Object.assign(s.local, { reactionSource: "console" }),
+    (s) => (s.local.text = "Yes"),
+    (s) => (s.local.reactionTo = s.messages[3].id),
+    (s) => (s.local.reactionTo = "offer"),
+    (s) => delete s.local.photonOrigin,
+    (s) => (s.local.photonOrigin!.personId = "other"),
+    (s) => (s.local.photonOrigin!.senderId = "other"),
+    (s) => (s.local.photonOrigin!.spaceId = "other"),
+    (s) => (s.local.photonOrigin!.projectId = "other"),
+    (s) => (s.local.photonOrigin!.sentAt = when(5)),
+    (s) => (s.local.photonOrigin!.sentAt = when(13)),
+    (s) => s.messages.push({ ...s.local, id: "replayed-tap" }),
+    (s) =>
+      s.messages.push({ ...s.messages[1], providerId: "ask", id: "other" }),
+    (s) =>
+      s.messages.push({ ...s.messages[1], providerId: "tap", id: "other" }),
+    (s) => s.db.approvals.push({ ...s.a, runId: "other", id: "reused" }),
+    (s) => (s.a.amountUsd = 1),
+    (s) => (s.a.expiresAt = when(10)),
+    (s) => (s.messages[3].text = "A different review"),
+    (s) => (s.run.careReceipt!.at = when(9)),
+    (s) => (s.messages[5].text = "Confirmed APT-OTHER."),
+  ];
+  for (const change of mutations) {
+    const s = likeSample();
+    change(s);
+    expect(await s.check(), String(change)).not.toBe("verified");
+    expect(s.lookup, String(change)).not.toHaveBeenCalled();
+  }
+});
+
+it("requires the exact remote native like, sender, delivered parent and receipt", async () => {
+  const mutations: Array<(s: ReturnType<typeof likeSample>) => void> = [
+    (s) => (s.tap.id = "another-tap"),
+    (s) => (s.tap.parentMessageId = "offer"),
+    (s) => (s.tap.content.kind = "emoji"),
+    (s) => (s.tap.content.reaction = "love"),
+    (s) => Object.assign(s.tap.content, { text: "yes" }),
+    (s) => Object.assign(s.tap.content, { action: "remove" }),
+    (s) => Object.assign(s.tap, { content: { type: "text", text: "👍" } }),
+    (s) => Object.assign(s.tap, { deletedAt: when(12) }),
+    (s) => (s.tap.projectId = "other"),
+    (s) => (s.tap.platform = "sms"),
+    (s) => (s.tap.status = "delivered"),
+    (s) => (s.tap.sentBy.kind = "agent"),
+    (s) => (s.tap.sentBy.id = "other"),
+    (s) => (s.tap.receivedBy.id = "other"),
+    (s) => Object.assign(s.tap.receivedBy, { kind: "human" }),
+    (s) => Object.assign(s.tap, { addressedTo: { id: "other" } }),
+    (s) => Object.assign(s.tap.sentBy, { projectId: "other" }),
+    (s) => Object.assign(s.tap.space, { participantIds: ["tester", "other"] }),
+    (s) => Object.assign(s.tap.space, { participantIds: ["tester", "tester"] }),
+    (s) => (s.tap.space.id = "other"),
+    (s) => (s.tap.space.kind = "group"),
+    (s) => (s.tap.createdAt = when(9)),
+    (s) => (s.tap.timestamps.receivedAt = when(7)),
+    (s) => (s.tap.timestamps.receivedAt = when(11)),
+    (s) => Object.assign(s.tap, { parentMessageId: undefined }),
+    (s) => (s.remote[3].content.text = "Different question"),
+    (s) => (s.remote[3].timestamps.deliveredAt = when(11)),
+    (s) => (s.remote[5].status = "accepted"),
+    (s) => (s.remote[5].content.text = "Confirmed APT-OTHER."),
+  ];
+  for (const change of mutations) {
+    const s = likeSample("poll");
+    change(s);
+    expect(await s.check(), String(change)).not.toBe("verified");
+  }
+});
+
+it("keeps typed approvals separate from reaction evidence", async () => {
+  const yes = sample();
+  yes.a.allowLike = true;
+  refreshPrompt(yes);
+  expect(await yes.check()).toBe("verified");
+  Object.assign(yes.remote[4], { parentMessageId: "ask" });
+  expect(await yes.check()).toBe("verified");
+  Object.assign(yes.remote[4], { parentMessageId: "offer" });
+  expect(await yes.check()).not.toBe("verified");
+
+  const emoji = sample();
+  emoji.messages[4].text = emoji.remote[4].content.text = "👍";
+  expect(await emoji.check()).not.toBe("verified");
+  expect(emoji.lookup).not.toHaveBeenCalled();
+
+  const typed = sample();
+  Object.assign(typed.remote[4], {
+    parentMessageId: "ask",
+    content: { type: "reaction", kind: "native", reaction: "like" },
+  });
+  expect(await typed.check()).not.toBe("verified");
+});
+
 it("matches every human turn and delivered notification by remote ID", async () => {
   const { check, lookup } = sample();
   expect(await check()).toBe("verified");
@@ -202,7 +408,8 @@ it("bounds remote times against receipt and send logs without penalizing transit
   expect(await earlyResult.check()).toBe("out_of_order");
   for (const offset of [-2_000, 2_000]) {
     const skewed = sample();
-    const shift = (at: string) => new Date(Date.parse(at) + offset).toISOString();
+    const shift = (at: string) =>
+      new Date(Date.parse(at) + offset).toISOString();
     for (const message of skewed.remote) {
       message.createdAt = shift(message.createdAt);
       message.timestamps.deliveredAt = shift(message.timestamps.deliveredAt);

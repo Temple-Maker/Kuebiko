@@ -10,6 +10,7 @@ import { latestBooking } from "../mailbox/booking";
 import { mailbox, sameInbox } from "../mailbox/state";
 import { read, type DB, type Message } from "../store";
 import { manualConfirmationStart, reservationSlot } from "./confirmed";
+import { affirmative } from "./reservation";
 import { matchesInbound, pairing } from "./tasks";
 
 type Candidate = { key: string; due: number; expires: number; body: string };
@@ -20,6 +21,7 @@ type Ledger = DB & {
       start?: number;
       uid?: string;
       approval: string;
+      parentId?: string;
       canceled?: boolean;
       cancelled?: boolean;
     }[];
@@ -58,6 +60,45 @@ function outbound(m: Message) {
   );
 }
 
+// Older code-based approvals predate parent IDs. Short replies and tapbacks
+// must follow the exact review recorded on the successful claim.
+function reservationApproval(
+  db: DB,
+  reply: Message,
+  preview: Message | undefined,
+  parentId?: string,
+) {
+  const plain = reply.privateKind === undefined && reply.reactionTo === undefined;
+  if (plain && /^confirm reservation [a-f0-9]{6}$/i.test(reply.text)) return true;
+  if (
+    !preview ||
+    !reply.photonOrigin ||
+    typeof parentId !== "string" ||
+    !parentId.trim()
+  )
+    return false;
+  const yes = plain && affirmative(reply.text);
+  const like =
+    reply.privateKind === "reaction" &&
+    reply.text === "👍" &&
+    reply.reactionTo === parentId;
+  if (!yes && !like) return false;
+
+  const shown = Date.parse(preview.at);
+  return (
+    outbound(preview) &&
+    !preview.privateKind &&
+    !preview.notification &&
+    preview.providerId === parentId &&
+    preview.text.startsWith("Review a real booking with ") &&
+    shown <= Date.parse(reply.at) &&
+    shown <= Date.parse(reply.photonOrigin.sentAt) &&
+    !db.messages.some(
+      (m) => m.id === parentId || (m !== preview && m.providerId === parentId),
+    )
+  );
+}
+
 export function proactiveCandidates(): Candidate[] {
   const db: Ledger = read();
   const now = Date.now();
@@ -77,7 +118,7 @@ export function proactiveCandidates(): Candidate[] {
       key("meeting", start),
       start - hour,
       start,
-      "A meeting you booked is coming up within the hour. Check your calendar for any changes and joining details.",
+      "Your meeting starts within the hour. Check your calendar for any changes.",
     );
   }
 
@@ -99,7 +140,7 @@ export function proactiveCandidates(): Candidate[] {
         key("callback", at),
         at + 4 * hour,
         at + 2 * day,
-        "I couldn’t verify the callback request. If you still need a call, please check with the office. I haven’t submitted it again.",
+        "I couldn’t confirm whether the office got your callback request. I haven’t submitted it again.",
       );
   });
 
@@ -121,7 +162,10 @@ export function proactiveCandidates(): Candidate[] {
     const event = JSON.parse(process.env.KUEBIKO_CAL_EVENT || "{}");
     if (!Number.isSafeInteger(event.eventTypeId) || event.eventTypeId < 1)
       return;
-    for (const claim of db.calReservations?.claims ?? []) {
+    const claims = db.calReservations?.claims;
+    if (!claims?.length) return;
+    const thread = db.messages.filter((m) => m.channel === "photon");
+    for (const claim of claims) {
       const { start, uid } = claim;
       if (
         !start ||
@@ -133,13 +177,15 @@ export function proactiveCandidates(): Candidate[] {
         claim.slot !== reservationSlot(event.eventTypeId, start)
       )
         continue;
-      const confirmed = db.messages.some(
-        (m) =>
-          /^confirm reservation [a-f0-9]{6}$/i.test(m.text) &&
-          key(m.id) === claim.approval &&
-          inbound(m),
+      const index = thread.findIndex(
+        (m) => m.direction === "in" && key(m.id) === claim.approval,
       );
-      if (confirmed) meeting(start);
+      if (
+        index >= 0 &&
+        inbound(thread[index]) &&
+        reservationApproval(db, thread[index], thread[index - 1], claim.parentId)
+      )
+        meeting(start);
     }
   });
 
@@ -184,7 +230,7 @@ export function proactiveCandidates(): Candidate[] {
         key("draft", draft.id),
         draft.createdAt + 3 * minute,
         draft.createdAt + 5 * minute - 15_000,
-        "Your test email draft expires soon. Text “email status” to review it or “cancel email” to discard it.",
+        "Your test email draft expires soon. I’ll leave it unsent unless you confirm the draft.",
       );
       return;
     }
@@ -201,7 +247,9 @@ export function proactiveCandidates(): Candidate[] {
       .slice(db.messages.indexOf(preview) + 1)
       .filter(
         (m) =>
-          m.text === "send email" &&
+          (last.approvalDigest === undefined
+            ? m.text === "send email"
+            : digest(m.id) === last.approvalDigest) &&
           inbound(m) &&
           Date.parse(m.at) >= shown &&
           Date.parse(m.at) < shown + 5 * minute,
@@ -213,8 +261,8 @@ export function proactiveCandidates(): Candidate[] {
       at + 15 * minute,
       at + day,
       last.status === "failed"
-        ? "That test email didn’t go through. Text “email status” to check it. I won’t resend it."
-        : "Delivery is still unconfirmed. Please check the test inbox before sending again. I won’t retry.",
+        ? "Your test email didn’t go through. I won’t resend it."
+        : "I still can’t confirm your test email arrived. Check your test inbox before trying again. I won’t resend it.",
     );
   });
 
@@ -264,7 +312,7 @@ export function proactiveCandidates(): Candidate[] {
       key("contact-draft", d.id),
       d.created + 3 * minute,
       d.created + 5 * minute - 15_000,
-      "Your contact email draft expires soon. Review the earlier preview if you still want to send it, or text “cancel contact email”.",
+      "I haven’t sent the email to your contact. The draft expires soon.",
     );
   });
 
@@ -291,7 +339,7 @@ export function proactiveCandidates(): Candidate[] {
       key("web", meta.id),
       at + 3 * minute,
       end - 15_000,
-      "Your web task is waiting for a reply. Text “web task status” to review the question or “stop web task” to stop.",
+      "I still need your answer to my earlier question before I can continue on the website.",
     );
   });
 
@@ -336,7 +384,7 @@ export function proactiveCandidates(): Candidate[] {
       key("approval", a.id),
       created + Math.min(3 * minute, Math.floor((end - created) * 0.6)),
       end - 15_000,
-      "A request is still waiting for your decision. Please review the original approval message or text “stop” to cancel.",
+      "I’m still waiting for your decision. Please review the original request and reply there.",
     );
   });
 
@@ -357,7 +405,7 @@ export function proactiveCandidates(): Candidate[] {
         key("task", task.source),
         task.createdAt + day,
         task.createdAt + 3 * day,
-        "You have an open task from earlier. Text “my tasks” when you’re ready to review your list.",
+        "You still have an open task from earlier. You can ask to see your list whenever you’re ready.",
       );
   });
   return [...result.values()];

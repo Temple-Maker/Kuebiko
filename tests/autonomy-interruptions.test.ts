@@ -56,6 +56,22 @@ beforeEach(() => {
   };
 });
 
+// The chat webhook sends the first site proposal. The host sends field
+// questions, and a later resume returns the saved question as a chat reply.
+function accepted(text: string) {
+  update((db) =>
+    db.messages.push({
+      id: randomUUID(),
+      providerId: randomUUID(),
+      channel: "photon",
+      direction: "out",
+      mocked: false,
+      at: new Date().toISOString(),
+      text,
+    }),
+  );
+}
+
 function waiting(by: string, question = field) {
   const meta = { id: "web_012345abcdef", by, started: Date.now() - 15_000 };
   const dir = path.join(root(), meta.id);
@@ -69,7 +85,7 @@ function waiting(by: string, question = field) {
     status: "needs_input",
     detail:
       question === "site"
-        ? "Is this the right site? https://clinic.example.org/form"
+        ? "I found clinic.example.org. Is this the right site? https://clinic.example.org/form"
         : prompt,
     host: "clinic.example.org",
     events: 1,
@@ -77,6 +93,12 @@ function waiting(by: string, question = field) {
     question,
   });
   save(root(), "current.json", meta);
+  if (by === "photon")
+    accepted(
+      question === "site"
+        ? "I found https://clinic.example.org/form\nIs that the right place? I haven’t shared anything with the site."
+        : prompt,
+    );
   expect(current()?.status.question).toBe(question);
   return dir;
 }
@@ -106,7 +128,9 @@ function inbound(text: string, at = Date.now()): Context {
 }
 
 function turn(by: string, text: string) {
-  return controlWeb(text, by === "photon" ? inbound(text) : { by });
+  const response = controlWeb(text, by === "photon" ? inbound(text) : { by });
+  if (by === "photon" && response) accepted(response);
+  return response;
 }
 
 function noAnswer(dir: string) {
@@ -240,13 +264,16 @@ it("lets the emergency stop cross channels and reports a prior claim as uncertai
 it("requires the site question again after a side conversation and consumes its answer once", () => {
   const dir = waiting("photon", "site");
   const start = vi.fn(() => "started");
-  const reply = (text: string) =>
-    handleWebTurn(text, inbound(text), {
+  const reply = (text: string) => {
+    const response = handleWebTurn(text, inbound(text), {
       start,
       noMoney,
       secret,
       timeout: 12 * minute,
     });
+    if (response) accepted(response);
+    return response;
+  };
   expect(reply("Did Sam reply to my email")).toBeUndefined();
   expect(reply("yes")).toMatch(/hold/i);
   expect(start).not.toHaveBeenCalled();
@@ -354,8 +381,11 @@ it("answers a side question through the agent and returns to exactly the pending
     }),
   );
   vi.stubGlobal("fetch", planner);
-  const chat = (text: string) =>
-    handleInboundText(text, "photon", inbound(text));
+  const chat = async (text: string) => {
+    const response = await handleInboundText(text, "photon", inbound(text));
+    accepted(response);
+    return response;
+  };
   expect(await chat("What's the opposite of north?")).toMatch(/south/);
   expect(current()?.status.question).toBe(field);
   noAnswer(dir);
@@ -395,7 +425,7 @@ it.each([
     ctx.sentAt = new Date(Date.now() - 500).toISOString();
   if (change === "stale") vi.setSystemTime(Date.now() + 6 * minute);
   update((db) => {
-    if (change === "missing origin") delete db.messages[0].photonOrigin;
+    if (change === "missing origin") delete db.messages.at(-1)!.photonOrigin;
     if (change === "changed phone")
       db.photonSpace!.personId = "different-person";
   });

@@ -4,7 +4,11 @@ Florence is a personal assistant for parents. Text a question, plan an outing, s
 
 **[Using Florence on a paired phone](PERSONAL.md)** · [Photon channels](PHOTON.md) · [Reproducible test clinic](#try-the-controlled-clinic)
 
-In personal mode, a parent can ask “Find something indoors for two near Oakland on Saturday, under $40.” Florence can check current public sources and look for another option if a place is closed. She can keep a preference like “I prefer mornings” in the background. A separate controlled clinic lets anyone reproduce a full browser run with synthetic records.
+A parent can ask “Find something indoors for two near Oakland on Saturday, under $40.” Florence can check current public sources and look for another option if a place is closed. Preferences such as “I prefer mornings” stay in the background. She can also help with a quick joke or a question without opening a browser.
+
+**From chat to a document.** Paste a few meeting notes and ask for a one-pager, or reply to an earlier note. Florence organizes the original statements into a [private PDF](PERSONAL.md#documents-and-media) with a lead and relevant sections. On the web it appears as a download. On a paired phone she can attach it in the same conversation.
+
+**When Florence needs a decision**, she asks about the action itself. A short answer or a native 👍 on an eligible current preview can approve that specific action. A thumbs-up on an offer to find a phone number gets the number only. The [phone verification notes](PHOTON-STABLE.md) explain how the message and decision are matched. A separate controlled clinic demonstrates the browser, approval and receipt checks with synthetic records.
 
 [![Built with traceroot](https://img.shields.io/badge/built%20with-traceroot-245944)](https://traceroot.ai)
 [Explore the recorded trials](https://ryanzwhalen.github.io/kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
@@ -19,8 +23,8 @@ One paired iMessage conversation and the protected web app share one synthetic B
 | --- | --- |
 | “Fill out a form at Bright Steps” | Reply `1` for intake or `2` for a records request. Add a brief fictional note or say `skip`. Check the preview. A `yes` submits it once. Ask for “My forms” to check the reference. |
 | “Book an appointment Friday at Bright Steps” | Ask for “afternoon”, choose an offered number or say “more”. Review the exact Pacific time and $0 fee. After approval ask for “My appointments”. The booked time disappears from availability. |
-| “What’s in my inbox?” | Try “Read email 1” or “Draft an email asking when the next visit is available.” Check the delivery label. Only `send email` from the same channel confirms a draft. [Email setup and checks](EMAIL.md). |
-| “Email my booking confirmation” | Review the latest verified appointment time and reference. Reply `send email` within five minutes on the same channel to deliver a copy to the dedicated inbox. |
+| “What’s in my inbox?” | Review the latest test mail, read a message or ask Florence to draft a reply. [Email setup and checks](EMAIL.md). |
+| “Email my booking confirmation” | Check the appointment time and reference before confirming delivery to the dedicated test inbox. The preview lasts five minutes. |
 | “What did you do?” | Compare the answer with **Activity**, including the decision, reference, trace match and evaluation status. |
 | “Feedback: group safe fills” | On another booking, ask “How did you improve?” Compare page reads. “Read fields one by one” restores individual checks. [Feedback details](FEEDBACK.md). |
 

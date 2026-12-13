@@ -225,6 +225,104 @@ it("changes quiet hours and follow-ups without silently changing the other setti
   expect(settings().snoozeUntil).toBe(start + 2 * hour);
 });
 
+it.each([
+  "Could you put my follow-ups on hold for now?",
+  "Can we hold off on automatic follow ups for now?",
+  "Could you stop following up with me for a bit?",
+  "Can you pause the automatic check-ins for a bit?",
+  "Please stop sending me follow ups for now",
+  "Turn my follow-ups off",
+])("pauses from a signed request without changing quiet hours: %s", (text) => {
+  web("quiet hours 10 pm to 8 am");
+  expect(chat(text, inbound(text))).toMatch(/paused/i);
+  expect(settings()).toMatchObject({ enabled: false, quietStart: 22, quietEnd: 8 });
+});
+
+it.each([
+  "I’m ready for follow ups again",
+  "Could you turn my follow-ups back on?",
+  "You can start checking in again",
+  "You can start following up with me again now, thanks!",
+  "Can we bring back my follow-ups?",
+])("resumes on a direct request: %s", (text) => {
+  web("Turn my follow-ups off");
+  expect(settings().enabled).toBe(false);
+  expect(chat(text, inbound(text))).toMatch(/back on/i);
+  expect(settings()).toMatchObject({ enabled: true, snoozeUntil: 0 });
+});
+
+it("answers status without exposing preferences or extending a snooze", () => {
+  web(mornings);
+  web("My budget is $50 per person");
+  const question = "Are my follow-ups still paused?";
+  web("pause follow-ups");
+  const paused = chat(question, inbound(question));
+  expect(paused).toMatch(/paused/i);
+  expect(paused).not.toMatch(/mornings|budget|50/);
+  web("resume follow-ups");
+  const text = "Snooze my follow ups for an hour";
+  const source = inbound(text);
+  expect(chat(text, source)).toMatch(/until.*Pacific/i);
+  vi.setSystemTime(start + 60_000);
+  chat(text, source);
+  expect(settings().snoozeUntil).toBe(start + hour);
+  expect(web(question)).toMatch(/snoozed until/i);
+  vi.setSystemTime(start + hour);
+  expect(web(question)).toMatch(/are on/i);
+  expect(profileContext()).toEqual(["mornings", "budget $50 per person"]);
+});
+
+it("asks about an ambiguous snooze and leaves the schedule unchanged", () => {
+  const before = settings();
+  expect(web("Could you snooze my follow-ups for a bit?")).toMatch(/how long/i);
+  expect(settings()).toEqual(before);
+  web("Pause my follow-ups for two hours");
+  expect(settings().snoozeUntil).toBe(start + 2 * hour);
+  web("Could you turn my follow-ups back on?");
+  expect(settings()).toEqual(before);
+});
+
+it("does not infer a global change from another request or a single nudge", () => {
+  for (const text of [
+    "yes", "stop", "pause", "resume", "I’m ready", "Take a break",
+    "Pause my reminders", "Dismiss that follow-up", "Pause this check-in",
+    "Pause follow-ups for the clinic", "Stop sending me follow-ups about work",
+    "Remind me to turn my follow-ups off", "Don’t pause my follow-ups",
+    "Can you pause my follow-ups if I’m busy?",
+    "Please stop sending me follow ups for now and email Sam",
+    "Turn my follow-ups off. Book an appointment.",
+    "The email says “pause follow-ups”",
+  ]) {
+    expect(web(text), text).toBeUndefined();
+    expect(settings().enabled, text).toBe(true);
+    expect(settings().snoozeUntil, text).toBe(0);
+  }
+  web("pause follow-ups");
+  for (const text of [
+    "yes", "Don’t resume follow-ups", "Resume follow-ups if I say yes",
+    "You can start checking in again after my appointment",
+    "I’m ready for follow ups again, but only about the clinic",
+  ]) {
+    expect(web(text), text).toBeUndefined();
+    expect(settings().enabled, text).toBe(false);
+  }
+});
+
+it("checks the original signed text and time before a natural resume", () => {
+  web("pause follow-ups");
+  const text = "Could you turn my follow-ups back on?";
+  chat(text, inbound("turn follow-ups on"));
+  chat(text, inbound(text, new Date(start - 300_000).toISOString()));
+  chat(text, { by: "email" });
+  expect(settings().enabled).toBe(false);
+  const source = inbound(text);
+  chat(text, source);
+  expect(settings().enabled).toBe(true);
+  web("pause follow-ups");
+  chat(text, source);
+  expect(settings().enabled).toBe(false);
+});
+
 it("parses 24-hour ranges and rejects impossible times", () => {
   web("quiet hours 22-8");
   expect(settings()).toMatchObject({ quietStart: 22, quietEnd: 8 });

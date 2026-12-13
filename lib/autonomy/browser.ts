@@ -21,6 +21,11 @@ export type WebPage = {
   title: string;
   text: string;
   controls: WebControl[];
+  /** Host-only post-submit evidence, excluded from serialized observations. */
+  validation?: {
+    fields: ("name" | "email" | "phone" | "comments" | "sms")[];
+    reason: "invalid" | "required" | "rejected" | "verification";
+  };
 };
 export type WebAction = {
   op: "fill" | "select" | "click";
@@ -35,7 +40,89 @@ function secure(url: string) {
   } catch {}
 }
 
-type ReplyFrame = { name: string; url: string };
+type ReplyFrame = { name: string; url: string; observe?: boolean };
+type Validation = NonNullable<WebPage["validation"]>;
+type Permit = { id: string; url: string; requestId?: string; replied?: boolean };
+const withoutFragment = (url: string) => url.split("#", 1)[0];
+
+// Run in a separate JS world. Only the Gravity Forms number and whether this
+// is the response frame enter the function. No site text crosses back to CDP.
+const validationScript = String.raw`function(number, hidden) {
+  const form = document.getElementById("gform_" + number);
+  if (!form || form.getAttribute("target") !== "gform_ajax_frame_" + number) return null;
+  const scope = document.getElementById("gform_wrapper_" + number) || form;
+  if (scope.contains && !scope.contains(form)) return null;
+  const text = node => (node?.textContent || "").slice(0, 512).replace(/\s+/g, " ").trim();
+  const active = node => node && !node.closest?.('[hidden],[aria-hidden="true"],template') &&
+    (hidden || !node.checkVisibility || node.checkVisibility({ checkVisibilityCSS: true }));
+  const verification = /\b(?:re-?captcha|captcha|human verification|verify (?:that )?you(?: are|'re) (?:human|not a robot))\b/i;
+  const summary = scope.querySelector(".gform_validation_errors, .validation_error");
+  const rejected = active(summary) && !!text(summary);
+  let verify = rejected && verification.test(text(summary));
+  const fields = new Set();
+  let required = true, flagged = false;
+  const controls = form.querySelectorAll("input,textarea");
+  if (controls.length > 200) return null;
+  for (const el of controls) {
+    if (el.disabled || !active(el) || (el.form && el.form !== form) ||
+        !["text", "tel", "email", "textarea", "checkbox"].includes(el.type)) continue;
+    const group = el.closest(".gfield");
+    const error = group?.querySelector(".gfield_validation_message, .validation_message");
+    const invalid = el.getAttribute("aria-invalid") === "true";
+    const errorId = invalid && el.getAttribute("aria-errormessage");
+    const linked = errorId && document.getElementById(errorId);
+    const detail = active(error) ? text(error) :
+      active(linked) && group?.contains?.(linked) ? text(linked) : "";
+    // Reading validity is passive. Calling checkValidity() would fire events.
+    const native = !hidden && el.willValidate && el.matches(":user-invalid") && !el.validity.valid;
+    if (!native && !invalid && !detail && !group?.classList.contains("gfield_error")) continue;
+    flagged = true;
+    if (verification.test(detail)) verify = true;
+    const label = text(el.labels?.[0]).replace(/\s*(?:\(required\)|\*)$/i, "");
+    const field =
+      el.type === "text" && /^(?:full |your |name )?name$/i.test(label) ? "name" :
+      el.type === "email" && /^(?:your )?e-?mail(?: address)?$/i.test(label) ? "email" :
+      el.type === "tel" && /^(?:your )?(?:phone|telephone|mobile)(?: number)?$/i.test(label) ? "phone" :
+      el.type === "textarea" && /^(?:additional )?comments?$/i.test(label) ? "comments" :
+      el.type === "checkbox" && /\b(?:sms|text messages?)\b/i.test(label + " " + text(group?.querySelector("legend"))) ? "sms" : "";
+    if (field) {
+      fields.add(field);
+      if (!(native && el.validity.valueMissing) && !/\bis required\b|^required[.!]?$/i.test(detail))
+        required = false;
+    }
+  }
+  if (verify) return { fields: [], reason: "verification" };
+  if (fields.size) return { fields: [...fields], reason: required ? "required" : "invalid" };
+  return rejected || flagged ? { fields: [], reason: "rejected" } : null;
+}`;
+
+function decodeValidation(value: unknown): Validation | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object") return;
+  const { reason, fields } = value as Validation;
+  if (!Array.isArray(fields) || fields.length > 5 ||
+      !fields.every(f => ["name", "email", "phone", "comments", "sms"].includes(f))) return;
+  if (reason === "verification" || reason === "rejected") {
+    if (!fields.length) return { reason, fields: [] };
+  } else if ((reason === "invalid" || reason === "required") && fields.length) {
+    return { reason, fields: [...new Set(fields)] };
+  }
+}
+
+// An unavailable diagnostic must neither block the browser nor cause a retry.
+async function bounded<T>(probe: () => Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      probe(),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 1200); }),
+    ]);
+  } catch {
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Playwright route() only intercepts the first request of a redirect chain.
 // Fetch pauses every hop. Add a second, browser-enforced policy to the actual
@@ -45,7 +132,11 @@ async function pin(page: Page, origin: string) {
   const cdp = await context.newCDPSession(page);
   const main = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
   let blocked = false;
-  let permit: { id: string; url: string; requestId?: string } | undefined;
+  let permit: Permit | undefined;
+  let observation: {
+    post: Permit; frame: ReplyFrame; loaderId: string; number: string; pageUrl: string;
+    before: Validation | null | undefined; remaining: number;
+  } | undefined;
   const within = (url: string) => secure(url)?.origin === origin;
   const policy = [
     "sandbox allow-forms allow-scripts allow-same-origin",
@@ -96,6 +187,7 @@ async function pin(page: Page, origin: string) {
         if (document && frameId === main) blocked = true;
         await cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
       } else if (responseStatusCode !== undefined) {
+        const approved = reply ? permit : undefined;
         await cdp.send("Fetch.continueResponse", {
           requestId,
           responseCode: responseStatusCode,
@@ -109,6 +201,8 @@ async function pin(page: Page, origin: string) {
             },
           ],
         });
+        if (approved && (responseStatusCode === 200 || responseStatusCode === 400 || responseStatusCode === 422))
+          approved.replied = true;
       } else {
         if (reply && permit) permit.requestId = requestId;
         await cdp.send("Fetch.continueRequest", { requestId, interceptResponse: document });
@@ -123,6 +217,19 @@ async function pin(page: Page, origin: string) {
   function check() {
     if (blocked || !within(page.url())) throw Error("Outside the approved site.");
   }
+  async function inspect(frameId: string, number: string) {
+    const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
+      frameId, worldName: "callback-validation",
+    });
+    const { result, exceptionDetails } = await cdp.send("Runtime.callFunctionOn", {
+      executionContextId,
+      functionDeclaration: validationScript,
+      arguments: [{ value: number }, { value: frameId !== main }],
+      returnByValue: true,
+      silent: true,
+    });
+    return exceptionDetails ? undefined : decodeValidation(result.value);
+  }
   async function arm(frame: ReplyFrame) {
     if (!/^gform_ajax_frame_\d+$/.test(frame.name) || !within(frame.url))
       throw Error("Invalid response frame.");
@@ -131,11 +238,48 @@ async function pin(page: Page, origin: string) {
     if (frames?.length !== 1) throw Error("Missing response frame.");
     const target = frames[0].frame;
     if (target.url !== "about:blank" && !within(target.url)) throw Error("Unsafe response frame.");
-    permit = { id: target.id, url: frame.url };
+    const post: Permit = { id: target.id, url: frame.url };
+    const number = frame.name.slice("gform_ajax_frame_".length);
+    if (frame.observe && number.length <= 10) {
+      observation = {
+        post, frame, number, loaderId: target.loaderId, pageUrl: withoutFragment(page.url()),
+        before: await bounded(() => inspect(main, number)), remaining: 12,
+      };
+    }
+    permit = post;
+  }
+  async function validation() {
+    const state = observation;
+    if (!state || state.remaining-- <= 0 || state.pageUrl !== withoutFragment(page.url())) return;
+    return bounded(async () => {
+      const { post, frame, number, before } = state;
+      // The POST permission has already been revoked. Only its exact new
+      // document may supply server-side errors, never a sibling or old frame.
+      if (post.replied) {
+        const { frameTree } = await cdp.send("Page.getFrameTree");
+        const child = frameTree.childFrames?.filter(f => f.frame.name === frame.name);
+        if (frameTree.frame.id === main && child?.length === 1) {
+          const target = child[0].frame;
+          if (target.id === post.id && withoutFragment(target.url) === post.url &&
+              (!state.loaderId || target.loaderId !== state.loaderId)) {
+            const reply = await inspect(post.id, number);
+            if (reply) return reply;
+          }
+        }
+      }
+      if (before === undefined) return;
+      const after = await inspect(main, number);
+      if (!after || !before) return after ?? undefined;
+      if (!after.fields.length) return after.reason === before.reason ? undefined : after;
+      const fields = after.fields.filter(f => !before.fields.includes(f));
+      return fields.length ? { reason: after.reason, fields } : undefined;
+    });
   }
   return {
     check,
     arm,
+    validation,
+    reset: () => { observation = undefined; },
     clear: () => {
       permit = undefined;
     },
@@ -170,7 +314,7 @@ const scan = String.raw`(() => {
     for (let n; out.length < limit && (n = walk.nextNode());) {
       const parent = n.parentElement;
       if (!clean(n.data) || !visible(parent) ||
-          parent.closest('input,textarea,select,script,style,[contenteditable],[role="textbox"],[role="listbox"],[role="combobox"]')) continue;
+          parent.closest('input,textarea,select,script,style,[contenteditable],[role="textbox"],[role="listbox"],[role="combobox"],.gfield_validation_message,.gform_validation_errors,.gfield .validation_message,.gform_wrapper .validation_error')) continue;
       const block = parent.closest('div,p,li,h1,h2,h3,h4,h5,h6,td,tr,legend,[role="heading"]');
       out += (previous === block ? " " : "\n") + clean(n.data);
       previous = block;
@@ -223,7 +367,9 @@ const scan = String.raw`(() => {
         const src = attr(frames[0], "src");
         if (src && src !== "about:blank" && !destination(src)) return;
         endpoint.hash = "";
-        frame = { name: target, url: endpoint.href };
+        const number = target.slice("gform_ajax_frame_".length);
+        frame = { name: target, url: endpoint.href,
+          observe: type === "submit" && attr(form, "id") === "gform_" + number };
       }
     }
     // A hidden form helper can have autocomplete=new-password. Never
@@ -280,7 +426,7 @@ const scan = String.raw`(() => {
       if (!native) control.filled = options.some(o => attr(o, "aria-selected") === "true" &&
         (!o.hasAttribute("data-value") || attr(o, "data-value") !== ""));
     }
-    return { control, form, frame, identity: JSON.stringify([control, hints, action, target, href?.href,
+    return { control, form, frame, identity: JSON.stringify([control, hints, attr(form, "id"), action, target, href?.href,
       el.value, attr(el, "data-value"), tag === "select" ? Array.from(el.options, o => o.value) : null]) };
   }
   const selector = 'input,textarea,button,select,a[href],[role="button"],[role="radio"],[role="checkbox"],[role="combobox"],[role="listbox"],[role="option"]';
@@ -390,7 +536,7 @@ async function perform(
         frame &&
         page
           .waitForEvent("framenavigated", {
-            predicate: (f) => f.name() === frame.name && f.url() === frame.url,
+            predicate: (f) => f.name() === frame.name && withoutFragment(f.url()) === frame.url,
             timeout: 5000,
           })
           .catch(() => undefined);
@@ -451,7 +597,7 @@ export async function openWeb(url: string) {
     const page = await session.page();
     page.setDefaultTimeout(5000);
     await page.context().clearCookies();
-    const { check, arm, clear } = await pin(page, start.origin);
+    const { check, arm, clear, reset, validation } = await pin(page, start.origin);
     const result = await page.goto(start.href, {
       waitUntil: "domcontentloaded",
       timeout: 20_000,
@@ -495,13 +641,15 @@ export async function openWeb(url: string) {
           await page.waitForLoadState("domcontentloaded");
           check();
           const survey = await page.evaluateHandle<Survey>(scan);
-          const view = await survey.evaluate((s) => s.view);
+          const [view, evidence] = await Promise.all([survey.evaluate((s) => s.view), validation()]);
           check();
           if (secure(view.url)?.origin !== start.origin) throw Error("Wrong site.");
           const prefix = randomBytes(6).toString("hex");
           const controls = view.controls.map((c, i) => ({ ...c, ref: "w" + prefix + "_" + i }));
           current = { survey, controls };
-          return structuredClone({ ...view, controls });
+          const snapshot = structuredClone({ url: view.url, title: view.title, text: view.text, controls });
+          if (evidence) Object.defineProperty(snapshot, "validation", { value: evidence });
+          return snapshot;
         } catch {
           await close();
           throw Error("I couldn’t safely read the approved page.");
@@ -514,6 +662,7 @@ export async function openWeb(url: string) {
         busy = true;
         const snapshot = current;
         current = undefined;
+        reset();
         try {
           check();
           await perform(page, snapshot, action, arm);

@@ -1,5 +1,6 @@
 // Offline correlation only. The webhook route verified the signature before
 // storing the email. We never keep the signed raw bytes or need a provider key.
+import {createHash} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { mailbox } from "../lib/mailbox/state";
@@ -45,7 +46,11 @@ function verify(dir: string) {
       (m) =>
         m.direction === "in" &&
         m.channel === preview.channel &&
-        m.text === "send email",
+        (last.approvalDigest
+          ? m.channel==="photon" && !!m.photonOrigin && !!preview.providerId &&
+            (!m.reactionTo||m.reactionTo===preview.providerId) &&
+            createHash("sha256").update(m.id).digest("hex")===last.approvalDigest
+          : m.text === "send email"),
     );
   if (!confirmed) return "missing_confirmation";
 

@@ -29,12 +29,16 @@ type WebJob = {
   viewerUrl?: string;
   events: number;
 };
+type ChatRecord = Message & {
+  researchSources?: string[];
+  researchLinks?: string[];
+};
 type State = {
   approvalId?: string;
   webJob?: WebJob;
   family?: Family;
   appointments?: string[];
-  messages: Message[];
+  messages: ChatRecord[];
   runs: ViewRun[];
   limits: { single: number; daily: number; spent: number };
   photon: boolean;
@@ -189,8 +193,139 @@ function isHttpsLink(line: string) {
   }
 }
 
-function replyText(text: string) {
-  const research = text.startsWith("Web research · ");
+const researchPrefix = "Web research · ";
+function isPublicSource(href: string) {
+  // The plain-link fallback also needs to exclude private app destinations.
+  // Watch links and calendar downloads have their own trusted renderers.
+  const url = new URL(href);
+  if (typeof location !== "undefined" && url.hostname === location.hostname)
+    return false;
+  try {
+    const path = decodeURIComponent(url.pathname);
+    return (
+      !/\/(?:watch|approvals?|approve|api\/calendar)(?:\/|$)/i.test(path) &&
+      ![...url.searchParams.keys()].some((key) =>
+        /^(?:watch|approval|activity)$/i.test(key),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function researchReply({
+  text,
+  researchSources = [],
+  researchLinks = [],
+}: ChatRecord) {
+  // Render only exact, trailing citations approved by the server. Never
+  // turn a URL embedded in prose or a quoted message into a source.
+  const standalone = researchSources.length === 1 && researchSources[0] === text;
+  const lines = text.split("\n");
+  const sources: string[] = [];
+  while (lines.length && isHttpsLink(lines.at(-1)!)) {
+    if (sources.length === 4) return text;
+    sources.unshift(lines.pop()!);
+  }
+  const answer = lines.join("\n");
+  if (
+    !sources.length ||
+    (!standalone && !answer.slice(researchPrefix.length).trim()) ||
+    /https?:|www\./i.test(answer) ||
+    !sources.every(
+      (s) =>
+        (researchSources.includes(s) || researchLinks.includes(s)) &&
+        isPublicSource(s),
+    )
+  )
+    return text;
+
+  return (
+    <>
+      {answer && <span>{answer}</span>}
+      <div className="research-sources" role="group" aria-label="Sources">
+        {[...new Set(sources)].map((href) => {
+          const { hostname, pathname } = new URL(href);
+          const chip = researchSources.includes(href) && !/[?#]/.test(href);
+          return (
+            <a
+              key={href}
+              className={chip ? "source-chip" : "source-link"}
+              href={href}
+              title={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              dir="ltr"
+            >
+              {chip ? (
+                <span>
+                  <strong>
+                    {hostname.split(".").map((label, index, labels) => (
+                      <span key={index}>
+                        {label}
+                        {index < labels.length - 1 && "."}
+                        <wbr />
+                      </span>
+                    ))}
+                  </strong>
+                  {pathname !== "/" && <small>{pathname}</small>}
+                </span>
+              ) : (
+                href
+              )}
+              {chip && <span aria-hidden="true">↗</span>}
+            </a>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function artifactReply({ channel, direction, text }: ChatRecord) {
+  // Only the two complete console receipts can name a local PDF.
+  const match =
+    /^Your (one-pager|meeting brief) is ready\.\n(\/api\/artifacts\/[a-f0-9]{32})$/.exec(
+      text,
+    );
+  if (direction !== "out" || channel !== "console" || !match) return text;
+  const [, kind, href] = match;
+  return (
+    <>
+      Your {kind} is ready.
+      <a
+        className="artifact-download"
+        href={href}
+        download
+        aria-label={`Download PDF of your ${kind}. Available for 24 hours after creation.`}
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+        </svg>
+        <span>
+          <strong>Download PDF</strong>
+          <small>Available for 24 hours</small>
+        </span>
+      </a>
+    </>
+  );
+}
+
+function replyText(message: ChatRecord) {
+  const { text } = message;
+  if (
+    text.startsWith(researchPrefix) ||
+    message.researchSources?.includes(text)
+  )
+    return researchReply(message);
   const schedule = text.match(
     /\n(https:\/\/cal\.com\/[a-z0-9][a-z0-9_-]{0,99}\/[a-z0-9][a-z0-9_-]{0,99})$/i,
   )?.[1];
@@ -198,12 +333,10 @@ function replyText(text: string) {
   const calendar = text.match(
     /\nhttps?:\/\/[^/\s]+(\/api\/calendar\?event=[A-Za-z0-9_-]{43})$/,
   )?.[1];
-  if (!research && !schedule && !calendar) return text;
+  if (!schedule && !calendar) return text;
   return text.split(/(\n)/).map((line, i, parts) => {
     const last = i === parts.length - 1;
-    const href = research
-      ? isHttpsLink(line) && line
-      : last && (calendar || schedule);
+    const href = last && (calendar || schedule);
     if (!href) return line;
     return (
       <a
@@ -223,21 +356,29 @@ function ChatMessage({
   message,
   onSteps,
 }: {
-  message: Message;
+  message: ChatRecord;
   onSteps: () => void;
 }) {
   // Keep approval and recap links separate. The live viewer comes from the run.
   const outgoing = message.direction === "out";
-  const suffix = outgoing
-    ? message.text.match(/ (Watch live|Steps) (https?:\/\/\S+)$/)
-    : null;
+  const artifact = /^Your (?:one-pager|meeting brief) is ready\b/.test(
+    message.text,
+  );
+  const suffix =
+    outgoing && !artifact
+      ? message.text.match(/ (Watch live|Steps) (https?:\/\/\S+)$/)
+      : null;
   const steps = suffix?.[1] === "Steps" ? suffix[2] : undefined;
   const body = suffix ? message.text.slice(0, suffix.index) : message.text;
   return (
     <div className={"message " + message.direction}>
       {outgoing && <Blossom />}
       <div>
-        {outgoing && !suffix ? replyText(body) : body}
+        {artifact
+          ? artifactReply(message)
+          : outgoing && !suffix
+            ? replyText(message)
+            : body}
         {steps && <button onClick={onSteps}>See steps ↗</button>}
         {steps?.startsWith("https://app.traceroot.ai/") && (
           <a href={steps} rel="noreferrer" target="_blank">
@@ -870,7 +1011,7 @@ export default function Home() {
                   }}
                 >
                   <input
-                    maxLength={500}
+                    maxLength={7500}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder={

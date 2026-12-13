@@ -94,12 +94,21 @@ function expire(a: Approval) {
   if (!a.used && ledgerTime() >= Date.parse(a.expiresAt))
     Object.assign(a, { status: "expired", decidedAt: now() });
 }
+export function currentPhonePrompt(db: DB, parent: string, sentAt?: string) {
+  const row = db.messages.findLast(m => m.channel === "photon" && m.direction === "out");
+  if (typeof parent !== "string" || !parent.trim() || !row ||
+      row.providerId !== parent || row.failed || row.mocked !== false ||
+      !(Date.parse(row.at) <= Date.parse(sentAt ?? "")) ||
+      db.messages.some(m => m !== row && m.providerId === parent)) return;
+  return row;
+}
 export function decide(
   approvalId: string,
   approve: boolean,
   by: string,
   sentAt?: string,
   photonReplyId?: string,
+  parentMessageId?: string,
 ) {
   return update((db) => {
     if (
@@ -112,6 +121,17 @@ export function decide(
     );
     if (matches.length !== 1) return;
     const a = matches[0];
+    if (by === "photon" && parentMessageId !== undefined) {
+      // Recheck under the same lock as the decision. The newest outbound
+      // message might be a reminder or a reply about a different request.
+      const parent = currentPhonePrompt(db, parentMessageId, sentAt);
+      const run = db.runs.find(r => r.id === a.runId);
+      if (!run || run.endedAt || run.cancelRequested || !parent ||
+          parent.notification?.purpose !== "approval" ||
+          parent.notification.runId !== a.runId ||
+          !(Date.parse(parent.at) >= Date.parse(a.createdAt)) ||
+          parent.text !== approvalPrompt(a, run)) return;
+    }
     if (
       !db.runs.some((r) => r.id === a.runId && r.status === "waiting_approval")
     )
@@ -165,7 +185,7 @@ export function consumeApproval(
   });
 }
 
-export function approvalPrompt(input: ApprovalInput, run: Run | undefined) {
+export function approvalPrompt(input: ApprovalInput & {allowLike?: boolean}, run: Run | undefined) {
   const ask = run?.care
     ? approvalText(run.care)
     : input.amountUsd === 0
@@ -178,7 +198,9 @@ export function approvalPrompt(input: ApprovalInput, run: Run | undefined) {
           ? " on the card ending in 4242? Autopay stays off."
           : "?");
   return (
-    ask + " Reply yes or no. Watch live " + (run?.viewerUrl || config.appUrl)
+    ask + (input.allowLike && input.amountUsd === 0
+      ? " 👍 to approve. Watch live "
+      : " Reply yes or no. Watch live ") + (run?.viewerUrl || config.appUrl)
   );
 }
 
@@ -192,6 +214,7 @@ export async function requestApproval(
   const waitUntil = performance.now() + duration;
   const approval: Approval = {
     ...input,
+    ...(process.env.KUEBIKO_RICH_MESSAGES === "1" && input.amountUsd === 0 ? {allowLike:true} : {}),
     id: id("apr"),
     status: "pending",
     createdAt: new Date(created).toISOString(),
@@ -212,7 +235,7 @@ export async function requestApproval(
   });
   if (approval.status === "denied") return approval;
   await opts.onAsk?.();
-  await notify(approvalPrompt(input, run), {
+  await notify(approvalPrompt(approval, run), {
     runId: input.runId,
     purpose: "approval",
   });

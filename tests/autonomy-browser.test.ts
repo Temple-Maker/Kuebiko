@@ -116,9 +116,30 @@ function fixture(...nodes: Item[]) {
   };
   let pause: Paused;
   const childFrames: { frame: { id: string; name: string; url: string } }[] = [];
-  const send = vi.fn(async (method: string, _args?: object) =>
-    method === "Page.getFrameTree" ? { frameTree: { frame: { id: "main" }, childFrames } } : {},
-  );
+  const worlds = new Map<number, object>();
+  const send = vi.fn(async (method: string, args?: {
+    frameId?: string;
+    executionContextId?: number;
+    functionDeclaration?: string;
+    arguments?: { value: unknown }[];
+  }) => {
+    if (method === "Page.getFrameTree")
+      return { frameTree: { frame: { id: "main" }, childFrames } };
+    if (method === "Page.createIsolatedWorld") {
+      if (args?.frameId === "main") return { executionContextId: 100 };
+      if (args?.frameId === "reply") return { executionContextId: 200 };
+      throw Error("Unexpected frame");
+    }
+    if (method === "Runtime.callFunctionOn") {
+      const sandbox = {
+        document: worlds.get(args!.executionContextId!) ?? { getElementById: () => null },
+        args: args!.arguments!.map((a) => a.value),
+      };
+      const value = runInNewContext("(" + args!.functionDeclaration + ")(...args)", sandbox);
+      return { result: { value } };
+    }
+    return {};
+  });
   const cdp = {
     send,
     on: (_: string, callback: Paused) => {
@@ -174,7 +195,7 @@ function fixture(...nodes: Item[]) {
     getId: () => "sid",
     getResponse: () => ({ viewer_url: "https://viewer.test/" }),
   });
-  return { page, location, send, request, context, stop, nodes, childFrames };
+  return { page, location, send, request, context, stop, nodes, childFrames, worlds };
 }
 
 it("requires HTTPS, starts a blank unrecorded session and cleans it up once", async () => {
@@ -452,25 +473,195 @@ it("distinguishes an optional save prompt from disabled Google Forms behind sign
   expect(gated.controls).toEqual([]);
 });
 
-it("permits just one authorized same-origin Gravity Forms POST into its own hidden frame", async () => {
+function gravity() {
   const name = "gform_ajax_frame_3";
   const action = new URL("/callback", url).href;
   const frame = new Item("iframe", { name, src: "about:blank" });
   frame.hidden = true;
   const form = new Item(
     "form",
-    { target: name, action: action + "#gf_3", method: "post" },
+    { id: "gform_3", target: name, action: action + "#gf_3", method: "post" },
     "Call me",
   );
   const send = new Item("input", { type: "submit", value: "Request appointment" });
   send.form = form;
   const f = fixture(frame, send);
-  f.childFrames.push({ frame: { name, id: "reply", url: "about:blank" } });
-  const web = await openWeb(url);
+  const child = { name, id: "reply", url: "about:blank" };
+  f.childFrames.push({ frame: child });
   const post = async (dest = action, frameId = "reply", method = "POST", extra = {}) => {
     await f.request(dest, "Document", method, { frameId, ...extra });
     return f.send.mock.calls.at(-1)?.[0];
   };
+  return { f, action, frame, form, send, child, post };
+}
+
+// The isolated worlds expose only a single form and its enclosing validation
+// summary. Marker state is independent of the main page's visible inventory.
+function validationDocument(id = "3") {
+  const state = {
+    summary: "",
+    label: "Email",
+    type: "email",
+    error: "",
+    invalid: false,
+    missing: false,
+  };
+  const wrapper = {
+    classList: { contains: (name: string) => name === "gfield_error" && !!state.error },
+    querySelector: (selector: string) => {
+      if (selector.includes(".gform_validation_errors") && state.summary)
+        return { textContent: state.summary };
+      if (selector.includes(".gfield_validation_message") && state.error)
+        return { textContent: state.error };
+      return null;
+    },
+  };
+  const form = {
+    ...wrapper,
+    id: "gform_" + id,
+    getAttribute: (key: string) => key === "target" ? "gform_ajax_frame_" + id : null,
+    querySelectorAll: () => [{
+      type: state.type,
+      value: secret,
+      labels: [{ textContent: state.label }],
+      closest: (s: string) => s === ".gfield" ? wrapper : null,
+      getAttribute: (key: string) => key === "aria-invalid" && state.error ? "true" : null,
+      matches: (s: string) => s === ":user-invalid" && state.invalid,
+      willValidate: true,
+      validity: { valid: !state.invalid, valueMissing: state.missing },
+    }],
+  };
+  return {
+    state,
+    getElementById: (key: string) =>
+      key === "gform_" + id ? form : key === "gform_wrapper_" + id ? wrapper : null,
+  };
+}
+
+async function replyForm(destination?: string, formNumber?: string) {
+  const { f, action, send, post, child } = gravity();
+  const main = validationDocument();
+  const reply = validationDocument(formNumber);
+  f.worlds.set(100, main);
+  f.worlds.set(200, reply);
+  const web = await openWeb(url);
+  const before = await web.look();
+  send.click.mockImplementation(async () => {
+    await post();
+    await post(action, "reply", "POST", { responseStatusCode: 200 });
+    child.url = destination ?? action + "#gf_3";
+  });
+  const submit = async () => {
+    await web.act({ op: "click", ref: before.controls[0].ref });
+    return web.look();
+  };
+  return { before, submit, main: main.state, reply: reply.state, send, web, child, post, action };
+}
+
+it.each([
+  ["name", "text", "Full Name"],
+  ["email", "email", "Email Address"],
+  ["phone", "tel", "Phone Number"],
+  ["comments", "textarea", "Comments"],
+  ["sms", "checkbox", "SMS opt-in"],
+])("reports a scoped %s error after an authorized Gravity Forms reply with a fragment", async (field, type, label) => {
+  const { before, submit, reply, web } = await replyForm();
+  expect(before.validation).toBeUndefined();
+  Object.assign(reply, { label, type, error: "Invalid entry " + secret });
+  const after = await submit();
+  expect(after.validation).toEqual({ fields: [field], reason: "invalid" });
+  expect(JSON.stringify(after)).not.toContain('"validation"');
+  expect(JSON.stringify([after, after.validation])).not.toContain(secret);
+  await web.close();
+});
+
+it.each([
+  ["This field is required.", "", "required", ["email"]],
+  ["", "There was a problem with your submission.", "rejected", []],
+  ["", "reCAPTCHA verification failed", "verification", []],
+] as const)("classifies scoped markers without exposing raw messages (%s, %s)", async (error, summary, reason, fields) => {
+  const { submit, reply, web } = await replyForm();
+  Object.assign(reply, { error, summary });
+  expect((await submit()).validation).toEqual({ reason, fields });
+  await web.close();
+});
+
+it.each([true, false])("recognizes fresh native errors without a POST (missing %s)", async (missing) => {
+  const { send, submit, main, web } = await replyForm();
+  send.click.mockImplementation(async () => {
+    Object.assign(main, { invalid: true, missing });
+  });
+  expect((await submit()).validation).toEqual({
+    fields: ["email"],
+    reason: missing ? "required" : "invalid",
+  });
+  await web.close();
+});
+
+it("ignores an existing main form error and a frame without a matching POST response", async () => {
+  const { send, submit, main, reply, child, web } = await replyForm();
+  main.error = "This field is required.";
+  reply.summary = "reCAPTCHA verification failed";
+  send.click.mockImplementation(async () => {
+    child.url = new URL("/callback", url).href;
+  });
+  expect((await submit()).validation).toBeUndefined();
+  await web.close();
+});
+
+it("ignores an unacknowledged POST even if the frame URL and error markers match", async () => {
+  const { send, submit, reply, post, action, child, web } = await replyForm();
+  reply.error = "This field is required.";
+  send.click.mockImplementation(async () => {
+    await post();
+    child.url = action;
+  });
+  expect((await submit()).validation).toBeUndefined();
+  await web.close();
+});
+
+it("requires a new document in the same authorized response frame", async () => {
+  const { submit, reply, child, web } = await replyForm();
+  Object.assign(child, { loaderId: "original-document" });
+  reply.error = "This field is required.";
+  expect((await submit()).validation).toBeUndefined();
+  Object.assign(child, { loaderId: "new-document", id: "other-frame" });
+  expect((await web.look()).validation).toBeUndefined();
+  await web.close();
+});
+
+it("never sends unknown labels or error content to the host result or the planner", async () => {
+  const { submit, reply, web } = await replyForm();
+  reply.label = "Unexpected " + secret;
+  reply.error = "Invalid entry " + secret;
+  const result = await submit();
+  expect(result.validation).toEqual({ reason: "rejected", fields: [] });
+  expect({ ...result }).not.toHaveProperty("validation");
+  expect(JSON.stringify([result, result.validation])).not.toContain(secret);
+  await web.close();
+});
+
+it("never interprets an unmarked native constraint on a re-rendered frame as a rejection", async () => {
+  const { submit, reply, web } = await replyForm();
+  reply.invalid = reply.missing = true;
+  expect((await submit()).validation).toBeUndefined();
+  await web.close();
+});
+
+it.each([
+  [foreign, "3"],
+  [new URL("/other", url).href, "3"],
+  [undefined, "4"],
+] as const)("ignores a different response URL or form ID (%s, %s)", async (dest, id) => {
+  const { submit, reply, web } = await replyForm(dest, id);
+  reply.error = "This field is required.";
+  expect((await submit()).validation).toBeUndefined();
+  await web.close();
+});
+
+it("permits just one authorized same-origin Gravity Forms POST into its own hidden frame", async () => {
+  const { action, frame, form, send, post } = gravity();
+  const web = await openWeb(url);
   const view = await web.look();
   expect(view.controls[0].label).toBe("Request appointment");
   expect(await post()).toBe("Fetch.failRequest");

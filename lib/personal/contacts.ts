@@ -3,8 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { testInbox } from "../adapters/primitive";
+import { active, current, get, type Context } from "../autonomy/state";
 import { config } from "../config";
-import { read } from "../store";
+import { mailDecision } from "../mailbox/approval";
+import { mailbox } from "../mailbox/state";
+import { read, update, type DB, type Message } from "../store";
+import { matchesInbound } from "./tasks";
 
 const ttl = 5 * 60_000;
 const subject = "A note from Florence";
@@ -19,6 +23,8 @@ type Contact = { alias: string; address: string };
 type Draft = {
   id: string;
   code: string;
+  source: string;
+  requestHash: string;
   alias: string;
   body: string;
   binding: string;
@@ -64,18 +70,18 @@ function contacts() {
 
 // The signed Photon route has checked the incoming message. Bind the review
 // to its pinned human, direct space, receiving line and project across restarts.
-function pairedPhone() {
-  const { photonSpace: phone } = read();
+function pairedPhone({ photonSpace: phone }: DB) {
   const { mock, projectId, spaceId, apiKey, webhookSecret } = config.photon;
   const line = process.env.PHOTON_SENDER_ID;
   if (
-    mock ||
+    mock !== false ||
     !apiKey ||
     !webhookSecret ||
     !projectId ||
     !phone?.personId ||
     !phone.spaceId ||
     !phone.senderId ||
+    phone.personId === phone.senderId ||
     (spaceId && phone.spaceId !== spaceId) ||
     (line && phone.senderId !== line)
   )
@@ -153,120 +159,524 @@ async function submit(from: string, to: string, body: string, id: string) {
   }
 }
 
-export async function handleContactText(
-  text: string,
-  context: { by: string; sentAt?: string },
-): Promise<string | undefined> {
-  const command = text.trim();
-  const list = /^my contacts$/i.test(command);
-  const cancel = /^cancel contact email$/i.test(command);
-  const draft = /^email (.+?) saying ([\s\S]+)$/i.exec(command);
-  const confirm = /^send to (.+) ([0-9a-f]{6})$/i.exec(command);
-  if (!list && !cancel && !draft && !confirm) return;
-  if (context.by !== "photon")
-    return "Use your paired phone for contact email.";
-  const sent = Date.parse(context.sentAt || "");
-  const now = Date.now();
-  if (!(sent <= now && now - sent < ttl)) return noMatch;
+const timestamp = z.iso.datetime({ offset: true });
+const providerId = /^[A-Za-z0-9_-]{1,180}$/;
+const invalidBody = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const blocked =
+  "There’s another decision waiting. I’ll leave the contact email unsent.";
+const messageKey = (from: string, recipient: Contact, body: string) =>
+  hash(from, recipient.address.toLowerCase(), subject, body);
+const binding = (
+  phone: string,
+  from: string,
+  recipient: Contact,
+  body: string,
+) => hash(phone, from, recipient.alias, recipient.address, subject, body);
 
+function draftRequest(text: string) {
+  const match =
+    /^(?:(?:can|could|would|will) you )?(?:please )?(?:e-?mail|send (?:an? )?e-?mail to) (.{1,48}?)(?: *: *|,? +(?:saying|and say|that says|with the (?:message|text))\b[,:]? *)([\s\S]+)$/i.exec(
+      text,
+    );
+  if (!match) return;
+  const raw = match[2].trim();
+  const quoted = /^(?:"(.+)"|“(.+)”)[?.!]?$/u.exec(raw);
+  // Keep literal questions intact, including inside quotes. The final
+  // question mark of “Can you email Sam saying I'm running late?” belongs
+  // to the request. The user sees the exact resulting body before sending.
+  const outerQuestion =
+    /^(?:can|could|would|will) you /i.test(text) &&
+    !/^(?:who|what|where|when|why|how|which|am|is|are|do|does|did|have|has|can|could|would|will|should)\b/i.test(
+      raw,
+    );
+  return {
+    name: match[1].trim().toLowerCase(),
+    body:
+      quoted?.[1] ??
+      quoted?.[2] ??
+      (outerQuestion ? raw.replace(/\?$/, "") : raw),
+  };
+}
+
+function preview(recipient: Contact, body: string) {
+  return [
+    "To: " + recipient.alias + " <" + recipient.address + ">",
+    "Subject: " + subject,
+    "",
+    body,
+    "",
+    "Should I send this to " + recipient.alias + "?",
+  ].join("\n");
+}
+
+// Share the language of ordinary replies across mail previews, while
+// keeping the previous self-test command exclusive to the test inbox.
+function shortReply(text: string) {
+  if (/^send +email[.!]*$/i.test(text)) return;
+  const choice = mailDecision(text);
+  // A change of mind can withdraw a proposal, never expand permission.
+  const change = text.replace(
+    /^(?:actually|on second thought|wait|no)[,.!]? +/i,
+    "",
+  );
+  if (
+    choice === "discard" ||
+    (change !== text && mailDecision(change) === "discard") ||
+    /^(?:(?:please )?don['’]?t|i(?:['’]ve)? changed my mind|let['’]s not|scratch that|wait|not (?:now|yet))[.!]*$/i.test(
+      change,
+    )
+  )
+    return "no";
+  if (
+    choice === "send" ||
+    /^(?:yes|sure|yep|yeah|okay),? please send (?:it|this)[.!]*$/i.test(text)
+  )
+    return "yes";
+}
+
+// A like reaches this function only after the native provider event has
+// been verified and durably recorded. A matching text glyph is insufficient.
+function signed(
+  db: DB,
+  m: Message | undefined,
+  text: string,
+  ctx: Context,
+  when: number,
+  like?: string,
+) {
+  if (
+    !m ||
+    ctx.by !== "photon" ||
+    m.id !== ctx.photonId ||
+    !providerId.test(m.id) ||
+    !timestamp.safeParse(m.at).success ||
+    !timestamp.safeParse(ctx.sentAt).success ||
+    !matchesInbound(db, text, ctx) ||
+    db.messages.some((row) => row.providerId === m.id)
+  )
+    return false;
+  const received = Date.parse(m.at),
+    sent = Date.parse(ctx.sentAt!);
+  if (!(when - ttl < sent && sent <= received && received <= when))
+    return false;
+  if (like === undefined)
+    return !m.privateKind && !m.reactionTo && !m.reactionSource;
+  return (
+    text === "👍" &&
+    m.privateKind === "reaction" &&
+    m.reactionTo === like &&
+    (m.reactionSource === "webhook" || m.reactionSource === "poll") &&
+    db.messages.filter((row) => row.reactionTo === like).length === 1
+  );
+}
+
+function anotherDecision(db: DB, now: number) {
+  const calendar = (
+    db as DB & { calReservations?: { draft?: { when: number } } }
+  ).calReservations?.draft;
+  const mail = mailbox().draft;
+  const web = current();
+  return !!(
+    db.careDialog ||
+    db.runs.some((run) => !run.endedAt) ||
+    db.approvals.some((item) => item.status === "pending") ||
+    (calendar && !(calendar.when + ttl <= now)) ||
+    (mail && !(mail.createdAt + ttl <= now)) ||
+    fs.existsSync(path.join(config.dataDir, "mailbox.json.lock")) ||
+    (web && active(web.status)) ||
+    db.messages.some(
+      (row) =>
+        row.channel === "photon" &&
+        row.direction === "out" &&
+        ((row.callbackOffer &&
+          !row.callbackOffer.closedAt &&
+          row.callbackOffer.expiresAt > now) ||
+          (row.phoneOffer &&
+            !row.phoneOffer.answeredAt &&
+            now - Date.parse(row.at) < 3600000)),
+    )
+  );
+}
+
+function currentDraft(db: DB, state: State, now: number) {
+  const draft = state.draft,
+    sender = testInbox(),
+    phone = pairedPhone(db);
+  if (
+    !phone ||
+    !draft ||
+    sender?.mode !== "primitive" ||
+    !Number.isSafeInteger(draft.created) ||
+    !(draft.created <= now && now < draft.created + ttl) ||
+    !/^[a-f0-9]{6}$/.test(draft.code) ||
+    !z.uuid().safeParse(draft.id).success ||
+    !draft.body ||
+    draft.body.length > 1000 ||
+    invalidBody.test(draft.body)
+  )
+    return;
+  const recipient = contacts()?.get(draft.alias.toLowerCase());
+  const from = sender.address;
+  if (
+    !recipient ||
+    recipient.alias !== draft.alias ||
+    recipient.address.toLowerCase() === from ||
+    binding(phone, from, recipient, draft.body) !== draft.binding
+  )
+    return;
+  const records = state.recent.filter((r) => r.code === draft.code);
+  if (
+    records.length !== 1 ||
+    records[0].submitted ||
+    records[0].at !== draft.created
+  )
+    return;
+  return { from, recipient, draft, record: records[0] };
+}
+
+type Review = NonNullable<ReturnType<typeof currentDraft>>;
+
+// Reconstruct the exact preview and verify its originating signed request,
+// provider acceptance, uniqueness, ordering and scope even after restart.
+function acceptedParent(
+  db: DB,
+  review: Review,
+  answer?: Message,
+  like?: string,
+  explicit = false,
+) {
+  const { draft, recipient, record } = review;
+  const thread = db.messages.filter((m) => m.channel === "photon");
+  // A legacy confirmation or a withdrawal may identify the proposal even
+  // with intervening texts. It must still be the latest outbound question.
+  const m = explicit
+    ? thread.findLast((row) => row.direction === "out")
+    : thread.at(answer ? -2 : -1);
+  if (
+    !m ||
+    m.direction !== "out" ||
+    !m.replyTo ||
+    !m.providerId ||
+    !providerId.test(m.providerId) ||
+    !m.id ||
+    !timestamp.safeParse(m.at).success ||
+    m.mocked !== false ||
+    m.failed ||
+    m.notification ||
+    m.privateKind ||
+    m.phoneOffer ||
+    m.callbackOffer ||
+    hash(m.replyTo) !== draft.source ||
+    m.text !== preview(recipient, draft.body) ||
+    db.messages.some(
+      (row) =>
+        row.id === m.providerId ||
+        (row !== m &&
+          (row.providerId === m.providerId ||
+            row.id === m.id ||
+            row.replyTo === m.replyTo)) ||
+        (row.reactionTo === m.providerId && row !== answer),
+    )
+  )
+    return;
+  const shown = Date.parse(m.at);
+  if (!(draft.created <= shown && shown <= Date.now())) return;
+  if (
+    answer &&
+    (thread.at(-1) !== answer ||
+      !(shown <= Date.parse(answer.photonOrigin?.sentAt ?? "")) ||
+      (like !== undefined && like !== m.providerId))
+  )
+    return;
+  const source = thread[thread.indexOf(m) - 1];
+  if (
+    !source ||
+    source.id !== m.replyTo ||
+    hash(source.id, source.text, source.photonOrigin?.sentAt ?? "") !==
+      draft.requestHash ||
+    !signed(
+      db,
+      source,
+      source.text,
+      {
+        by: "photon",
+        photonId: source.id,
+        sentAt: source.photonOrigin?.sentAt,
+      },
+      draft.created,
+    ) ||
+    record.request !==
+      hash(draft.binding, String(Date.parse(source.photonOrigin!.sentAt)))
+  )
+    return;
+  const request = draftRequest(source.text);
+  if (
+    request?.name !== recipient.alias.toLowerCase() ||
+    request.body !== draft.body
+  )
+    return;
+  return m;
+}
+
+/** Read-only. Used by both the poller and webhook before recording a like. */
+export function pendingContactParent(db: DB): Message | undefined {
   try {
-    const book = contacts();
-    const phone = pairedPhone();
-    if (list) {
-      if (!phone) return "Use your paired phone for contacts.";
-      return book
-        ? "Contacts: " + [...book.values()].map((c) => c.alias).join(", ")
-        : "Contact email is off.";
+    if (
+      process.env.KUEBIKO_RICH_MESSAGES !== "1" ||
+      fs.existsSync(path.join(config.dataDir, "contact-email.json.lock"))
+    )
+      return;
+    const state = get<State>(config.dataDir, "contact-email.json");
+    if (!state?.draft) return;
+    const now = Date.now();
+    const review = currentDraft(db, state, now);
+    if (!review || anotherDecision(db, now)) return;
+    return acceptedParent(db, review);
+  } catch {
+    return;
+  }
+}
+
+function targetsDraft(
+  db: DB,
+  draft: Draft | undefined,
+  ctx: Context,
+  decline: boolean,
+) {
+  if (!draft) return false;
+  const target = (m: Message) =>
+    m.channel === "photon" &&
+    m.direction === "out" &&
+    !!m.replyTo &&
+    hash(m.replyTo) === draft.source;
+  const thread = db.messages.filter((m) => m.channel === "photon");
+  const last = thread.at(-2);
+  const before = thread.at(-3);
+  // A second text can arrive while the earlier "yes" is still queued.
+  // Only let the newer negative withdraw that immediately preceding answer.
+  const withdrawing =
+    decline &&
+    before &&
+    target(before) &&
+    last?.direction === "in" &&
+    shortReply(last.text) === "yes" &&
+    signed(
+      db,
+      last,
+      last.text,
+      {
+        by: "photon",
+        photonId: last.id,
+        sentAt: last.photonOrigin?.sentAt,
+      },
+      Date.now(),
+    );
+  return !!(
+    withdrawing ||
+    (last && target(last)) ||
+    (ctx.parentMessageId &&
+      db.messages.some(
+        (m) => m.providerId === ctx.parentMessageId && target(m),
+      ))
+  );
+}
+
+const cancelPattern =
+  /^(?:cancel|discard|delete) (?:the )?contact (?:email|draft)(?: draft)?[.!]?$/i;
+const confirmationPattern = /^send to (.+) ([0-9a-f]{6})$/i;
+
+function prepare(
+  db: DB,
+  state: State,
+  text: string,
+  ctx: Context,
+  like?: string,
+) {
+  const reply = like === undefined ? shortReply(text) : "yes";
+  const cancel = cancelPattern.test(text);
+  const confirm = confirmationPattern.exec(text);
+  const now = Date.now();
+  const phone = pairedPhone(db);
+  const input = db.messages.findLast((m) => m.channel === "photon");
+  if (!phone || !input || !signed(db, input, text, ctx, now, like))
+    return noMatch;
+
+  const sent = Date.parse(ctx.sentAt!);
+  const pending = currentDraft(db, state, now);
+  if (state.draft && !pending) {
+    delete state.draft;
+    if (reply || confirm || cancel)
+      return "The draft expired or its settings changed. Nothing sent.";
+  }
+  if (pending) {
+    const { draft, recipient, record, from } = pending;
+    if (sent < draft.created) return noMatch;
+    if (cancel && ctx.parentMessageId === undefined) {
+      delete state.draft;
+      return "I discarded the contact email.";
     }
-    const source = testInbox();
-    const from = source?.mode === "primitive" ? source.address : undefined;
-    const result = change((state) => {
-      if (!book || !phone || !from) {
-        delete state.draft;
-        return !book
-          ? "Contact email is off."
-          : "Contact email requires a paired phone and a configured Primitive sender.";
-      }
-      const binding = (recipient: Contact, body: string) =>
-        hash(phone, from, recipient.alias, recipient.address, subject, body);
-      const messageKey = (recipient: Contact, body: string) =>
-        hash(from, recipient.address.toLowerCase(), subject, body);
-      const pending = state.draft;
-      if (pending) {
-        const recipient = book.get(pending.alias.toLowerCase());
-        if (
-          !recipient ||
-          !Number.isSafeInteger(pending.created) ||
-          now < pending.created ||
-          now - pending.created >= ttl ||
-          binding(recipient, pending.body) !== pending.binding
-        ) {
-          delete state.draft;
-          return "The contact draft expired or its settings changed. Nothing sent.";
-        }
-        if (sent < pending.created) return noMatch;
-        if (cancel) {
-          delete state.draft;
-          return "I discarded the contact email.";
-        }
-        if (confirm) {
-          if (
-            confirm[1].toLowerCase() !== pending.alias.toLowerCase() ||
-            confirm[2].toLowerCase() !== pending.code
-          )
-            return noMatch;
-          const record = state.recent.find((r) => r.code === pending.code);
-          if (!record || record.submitted) return noMatch;
-          record.submitted = messageKey(recipient, pending.body);
-          record.at = now;
-          delete state.draft;
-          return {
-            from,
-            to: recipient.address,
-            body: pending.body,
-            id: pending.id,
-          };
-        }
-        return "A contact draft is waiting. Reply “cancel contact email” before replacing it.";
-      }
-      if (!draft) return noMatch;
-      const recipient = book.get(draft[1].toLowerCase());
-      if (!recipient)
-        return "That name isn’t in your contacts. Ask for “my contacts”.";
-      const body = draft[2].trim();
+    if (!reply && !confirm && !cancel)
+      return "There’s already an email draft waiting. I haven’t replaced it.";
+    if (
+      confirm &&
+      (confirm[1].toLowerCase() !== draft.alias.toLowerCase() ||
+        confirm[2].toLowerCase() !== draft.code)
+    )
+      return noMatch;
+    const parent = acceptedParent(
+      db,
+      pending,
+      input,
+      like,
+      !!confirm || reply === "no",
+    );
+    if (
+      !parent ||
+      (ctx.parentMessageId !== undefined &&
+        ctx.parentMessageId !== parent.providerId)
+    )
+      return noMatch;
+    if (cancel || reply === "no") {
+      delete state.draft;
+      return "I discarded the email to " + recipient.alias + ".";
+    }
+    if (anotherDecision(db, now)) {
+      // A rejected approval must never become valid just because another
+      // task closes before the same signed event is seen a second time.
+      delete state.draft;
+      return blocked;
+    }
+    // Persist the claim and erase the draft before releasing the writer.
+    // Never re-enter submission, including after timeout or restart.
+    record.submitted = messageKey(from, recipient, draft.body);
+    record.at = now;
+    delete state.draft;
+    return { from, to: recipient.address, body: draft.body, id: draft.id };
+  }
+  if (reply || cancel || confirm) return noMatch;
+  const request = draftRequest(text);
+  if (!request) return noMatch;
+  const book = contacts();
+  if (!book) return "Contact email is off.";
+  const source = testInbox();
+  if (source?.mode !== "primitive")
+    return "I need a configured email sender before I can send contact mail.";
+  const from = source.address;
+  const recipient = book.get(request.name);
+  if (!recipient || recipient.address.toLowerCase() === from)
+    return "I couldn’t match that to a saved contact. Who should receive it?";
+  const { body } = request;
+  if (!body.trim() || body.length > 1000 || invalidBody.test(body))
+    return "Please keep the message to one line of plain text, up to 1,000 characters.";
+  const fingerprint = binding(phone, from, recipient, body);
+  const key = hash(fingerprint, String(sent));
+  const message = messageKey(from, recipient, body);
+  if (state.recent.some((r) => r.request === key || r.submitted === message))
+    return "I already saw this email request. I won’t send it twice.";
+  if (anotherDecision(db, now)) return blocked;
+  // Preserve the existing local code for old explicit confirmations. It is
+  // not part of the displayed proposal or the ordinary consent path.
+  let code: string;
+  do {
+    code = randomBytes(3).toString("hex");
+  } while (state.recent.some((r) => r.code === code));
+  state.recent.push({ code, at: now, request: key });
+  state.draft = {
+    id: randomUUID(),
+    source: hash(input.id),
+    requestHash: hash(input.id, input.text, ctx.sentAt!),
+    alias: recipient.alias,
+    body,
+    binding: fingerprint,
+    created: now,
+    code,
+  };
+  return preview(recipient, body);
+}
+
+async function handle(
+  text: string,
+  ctx: Context,
+  like?: string,
+): Promise<string | undefined> {
+  const list =
+    /^(?:my contacts|(?:who|whom) can (?:i|you) email|(?:show|list)(?: me)? my contacts|who(?:'s| is) in my contacts)[.!?]?$/i.test(
+      text,
+    );
+  const short = shortReply(text);
+  if (
+    !list &&
+    !like &&
+    !short &&
+    !draftRequest(text) &&
+    !cancelPattern.test(text) &&
+    !confirmationPattern.test(text)
+  )
+    return;
+  if (ctx.by !== "photon")
+    return short ? undefined : "Use your paired phone for contact email.";
+  try {
+    if (list) {
+      const db = read();
       if (
-        !body ||
-        body.length > 1000 ||
-        /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(body)
-      )
-        return "Use a single line of plain text up to 1,000 characters.";
-      const fingerprint = binding(recipient, body);
-      const request = hash(fingerprint, String(sent));
-      const message = messageKey(recipient, body);
-      if (
-        state.recent.some(
-          (r) => r.request === request || r.submitted === message,
+        !pairedPhone(db) ||
+        !signed(
+          db,
+          db.messages.findLast((m) => m.channel === "photon"),
+          text,
+          ctx,
+          Date.now(),
         )
       )
-        return "I already saw this contact email. Check sent mail before drafting again.";
-      let code: string;
-      do {
-        code = randomBytes(3).toString("hex");
-      } while (state.recent.some((r) => r.code === code));
-      state.recent.push({ code, at: now, request });
-      state.draft = {
-        id: randomUUID(),
-        alias: recipient.alias,
-        body,
-        binding: fingerprint,
-        created: now,
-        code,
-      };
-      return `To: ${recipient.alias} <${recipient.address}>\nSubject: ${subject}\n\n${body}\n\nTo send within five minutes, reply “send to ${recipient.alias} ${code}”. To discard, reply “cancel contact email”.`;
-    });
+        return noMatch;
+      const book = contacts();
+      return book
+        ? "I can email " +
+            new Intl.ListFormat("en", { type: "disjunction" }).format(
+              [...book.values()].map((c) => c.alias),
+            ) +
+            "."
+        : "Contact email is off.";
+    }
+    if (
+      short &&
+      !targetsDraft(
+        read(),
+        get<State>(config.dataDir, "contact-email.json")?.draft,
+        ctx,
+        short === "no",
+      )
+    )
+      return;
+    // The provider ledger and contact state are checked together, with
+    // synchronous changes only. No locks are held across the API call.
+    const result = update((db) =>
+      change((state) => prepare(db, state, text, ctx, like)),
+    );
     if (typeof result === "string") return result;
     return submit(result.from, result.to, result.body, result.id);
   } catch {
     return "I couldn’t safely check the contact draft. Nothing sent.";
   }
+}
+
+export async function handleContactText(
+  text: string,
+  ctx: Context,
+): Promise<string | undefined> {
+  return handle(text.trim(), ctx);
+}
+
+export async function handleContactLike(
+  parent: string,
+  ctx: Context,
+): Promise<string | undefined> {
+  if (
+    process.env.KUEBIKO_RICH_MESSAGES !== "1" ||
+    ctx.by !== "photon" ||
+    !providerId.test(parent) ||
+    (ctx.parentMessageId !== undefined && ctx.parentMessageId !== parent)
+  )
+    return;
+  return handle("👍", ctx, parent);
 }

@@ -12,7 +12,72 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-13T18:00:00Z"));
   vi.stubEnv("KUEBIKO_SCHEDULES", JSON.stringify(schedules));
+  vi.stubEnv("KUEBIKO_CAL_EVENT", undefined);
   vi.stubGlobal("fetch", lookup);
+});
+
+const event = {
+  alias: "Coach",
+  username: "example-coach",
+  slug: "intro-30",
+  eventTypeId: 12,
+  attendeeName: "Test Person",
+  attendeeEmail: "person@example.test",
+  free: true,
+};
+
+it.each([
+  "Book with Coach tomorrow at 10 am",
+  "book with COACH, today at 3:15 PM Pacific time.",
+  "Book with Coach on Monday, Dec 14, 2026 at 10am",
+  "Book with Coach at 10:30 a.m. on Monday",
+  "Book with Coach on 2026-12-14 at 16:30",
+  "Book with Coach for next Tuesday at 1 pm, please",
+])(
+  "passes the configured timed request to the planner without a lookup for %s",
+  async (text) => {
+    vi.stubEnv("KUEBIKO_CAL_EVENT", JSON.stringify(event));
+    vi.stubEnv("KUEBIKO_SCHEDULES", undefined);
+    expect(await reply(text)).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps exact alias lookups while allowing explicit dates for a multiword alias", async () => {
+  vi.stubEnv(
+    "KUEBIKO_CAL_EVENT",
+    JSON.stringify({ ...event, alias: "Life Coach" }),
+  );
+  expect(await reply("Book with LIFE  coach Dec 14 at 10 AM")).toBeUndefined();
+  expect(lookup).not.toHaveBeenCalled();
+  lookup.mockResolvedValueOnce(Response.json({ status: "success", data: {} }));
+  expect(await reply("Book with Life Coach")).toContain(link);
+  expect(lookup).toHaveBeenCalledOnce();
+  expect(lookup.mock.calls[0][1]?.method).toBe("GET");
+});
+
+it("does not route unrelated names, extra instructions or unconfigured events as booking requests", async () => {
+  vi.stubEnv("KUEBIKO_CAL_EVENT", JSON.stringify(event));
+  for (const text of [
+    "Book with Coaches tomorrow at 10 am",
+    "Book with Coach Smith tomorrow at 10 am",
+    "Book with Tutor tomorrow at 10 am",
+    "Book with Coach tomorrow at 10 am and send an email",
+    "Book with Coach tomorrow at 10 am https://other.test/",
+    "Check availability for Coach tomorrow at 10 am",
+  ])
+    expect(await reply(text)).toContain("booking link");
+  for (const value of [
+    undefined,
+    "{",
+    JSON.stringify({ ...event, free: false }),
+  ]) {
+    vi.stubEnv("KUEBIKO_CAL_EVENT", value);
+    expect(await reply("Book with Coach tomorrow at 10 am")).toContain(
+      "booking link",
+    );
+  }
+  expect(lookup).not.toHaveBeenCalled();
 });
 afterEach(() => {
   lookup.mockReset();
@@ -22,11 +87,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("lists only public aliases and gives an example without making a request", async () => {
+it("lists only public aliases and asks a natural question without making a request", async () => {
   const list = await reply("Appointment providers?");
   expect(list).toContain("Life Coach");
   expect(list).toContain("Tutor");
-  expect(list).toContain("check availability for Life Coach");
+  expect(list).toContain("Whose openings should I check?");
   expect(list).not.toContain("example-coach");
   expect(await reply("book with")).toBe(list);
   expect(lookup).not.toHaveBeenCalled();
@@ -72,7 +137,7 @@ it("gives setup guidance when no usable schedule is configured", async () => {
   ]) {
     vi.stubEnv("KUEBIKO_SCHEDULES", value);
     for (const text of ["appointment providers", "book with Tutor"]) {
-      expect(await reply(text)).toContain("KUEBIKO_SCHEDULES");
+      expect(await reply(text)).toContain("booking link");
     }
   }
   expect(lookup).not.toHaveBeenCalled();
@@ -95,7 +160,7 @@ it("never follows chat URLs or invalid configuration and never echoes raw input"
       "KUEBIKO_SCHEDULES",
       JSON.stringify({ ...schedules, Bad: path }),
     );
-    expect(await reply("book with Bad")).toContain("appointment providers");
+    expect(await reply("book with Bad")).toContain("booking link");
     expect(await reply("appointment providers")).not.toContain("Bad");
   }
   for (const raw of [
@@ -107,7 +172,7 @@ it("never follows chat URLs or invalid configuration and never echoes raw input"
     "Tutor?override",
   ]) {
     const message = await reply("check availability for " + raw);
-    expect(message).toContain("appointment providers");
+    expect(message).toContain("booking link");
     expect(message).not.toContain(raw);
   }
   expect(lookup).not.toHaveBeenCalled();

@@ -476,6 +476,27 @@ it("does not count an identical reminder before this command or unrelated update
   expect(await f.check()).toBe("verified");
 });
 
+it("separates an iMessage reaction in the same thread from the scheduling acknowledgment", async () => {
+  const f = fixture();
+  f.db.messages.push({
+    ...f.ack,
+    id: "reaction",
+    text: "I saw your reaction. No action taken.",
+    privateKind: "reaction",
+    providerId: "another",
+  });
+  Object.assign(f.reply, { parentMessageId: f.input.id });
+  expect(await f.check()).toBe("verified");
+  Object.assign(f.reply, { parentMessageId: "different" });
+  expect(await f.check()).toBe("provider_mismatch");
+});
+
+it("detects a newer request that only appears in provider history", async () => {
+  const f = fixture();
+  f.items.unshift({ ...f.input, id: "newer", createdAt: at(80_000) });
+  expect(await f.check()).toBe("newer_request");
+});
+
 it("rechecks the latest request after reading the provider", async () => {
   const f = fixture();
   f.list.mockImplementationOnce(async () => {

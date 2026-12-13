@@ -8,7 +8,7 @@ The December 13, 2026 read-only check found only iMessage in [Users](https://pho
 
 [listProjectPlatforms](https://photon.codes/docs/beta/api-client/sdk/projects/platforms/list-project-platforms) returns the same catalog for all projects. It listed `imessage`, `sms`, `telegram`, `voice`, `whatsapp_business`, `whatsapp_personal` and `email`. Connection and delivery need separate checks.
 
-Florence’s [signed webhook](app/api/photon/webhook/route.ts) and [adapter](lib/adapters/photon.ts) accept only human text in one paired, private iMessage conversation. Replies are plain text. [Direct reservation approvals](lib/personal/reservation.ts) require that paired channel.
+Florence’s [signed webhook](app/api/photon/webhook/route.ts) and [adapter](lib/adapters/photon.ts) pin one human and sender in a private iMessage conversation. The [optional features](PERSONAL.md#documents-and-media) include threads, media, incoming likes, source links and PDF attachments. [Direct reservation approvals](lib/personal/reservation.ts) require the paired channel. Other entries below describe Photon’s available surfaces and setup requirements.
 
 ## Photon Beta channels
 

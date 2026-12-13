@@ -23,6 +23,7 @@ type Mailbox = {
     status: Outcome;
     sourceRunId?: string;
     digest?: string;
+    approvalDigest?: string;
     received?: boolean;
   };
 };

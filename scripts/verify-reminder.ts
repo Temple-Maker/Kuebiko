@@ -89,7 +89,10 @@ function evidence(db: Ledger) {
   if (item.status === "canceled") return "canceled";
   if (item.status !== "accepted") return "unconfirmed";
 
-  const replies = db.messages.filter((m) => m.replyTo === request.id);
+  // A reaction acknowledgment can share the original request's thread.
+  const replies = db.messages.filter(
+    (m) => m.replyTo === request.id && m.privateKind !== "reaction",
+  );
   const ack = replies[0];
   const body = "Reminder · " + item.text;
   const sends = db.messages.filter(
@@ -108,6 +111,7 @@ function evidence(db: Ledger) {
       m.mocked === false &&
       !m.failed &&
       !m.notification &&
+      !m.privateKind &&
       !!m.providerId?.trim() &&
       db.messages.filter((other) => other.id === m.id).length === 1 &&
       db.messages.filter((other) => other.providerId === m.providerId)
@@ -153,6 +157,7 @@ const message = z.object({
   sentBy: z.object({ id: z.string(), kind: z.string() }),
   receivedBy: z.object({ id: z.string() }).optional(),
   addressedTo: z.object({ id: z.string() }).optional(),
+  parentMessageId: z.string().optional(),
   content: z.object({ type: z.string(), text: z.string().optional() }),
   createdAt: iso,
   deletedAt: z.string().nullish(),
@@ -205,6 +210,14 @@ async function history(e: Evidence, list: List) {
       previous = created;
       if (created < sent) continue;
       if (
+        created > sent &&
+        m.sentBy.id === pin.personId &&
+        m.status === "received" &&
+        m.content.type === "text" &&
+        explicit.test(m.content.text?.trim() ?? "")
+      )
+        return "newer_request";
+      if (
         m.sentBy.id === senderId &&
         m.content.type === "text" &&
         ((m.content.text === reminder.text && m.id !== reminder.providerId) ||
@@ -241,6 +254,8 @@ async function history(e: Evidence, list: List) {
       remote.sentBy.kind !== "agent" ||
       remote.sentBy.id !== senderId ||
       (remote.addressedTo && remote.addressedTo.id !== pin.personId) ||
+      (remote.parentMessageId !== undefined &&
+        remote.parentMessageId !== local.replyTo) ||
       remote.content.text !== local.text
     )
       return "provider_mismatch";

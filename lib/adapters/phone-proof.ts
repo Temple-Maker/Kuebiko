@@ -1,25 +1,55 @@
 // Correlate a completed browser task with provider records by immutable IDs.
 // Run only from the local audit CLI. Never print messages, provider IDs or URLs.
 import { z } from "zod";
-import type { DB, Message, Run } from "../store";
+import type { Approval, DB, Message, Run } from "../store";
 import { approvalPrompt } from "../trust/approvals";
 import { parseApprovalReply } from "./webhooks";
 import { assess } from "../agent/feedback";
 import { orderedSpans } from "../agent/recap";
 import { booking, form, isCare } from "../care/types";
 
+const providerId = z.string().regex(/^[A-Za-z0-9_-]{1,180}$/);
+const timestamp = z.iso.datetime({ offset: true });
+const snapshot = z.object({
+  id: z.string(),
+  projectId: z.string().optional(),
+  platform: z.literal("imessage").optional(),
+});
 const personalMessage = z.object({
   id: z.string(),
+  parentMessageId: z.string().nullish(),
   projectId: z.string(),
   platform: z.literal("imessage"),
   createdAt: z.string(),
   deletedAt: z.null().optional(),
   status: z.string(),
-  space: z.object({ id: z.string(), kind: z.literal("direct") }),
-  sentBy: z.object({ id: z.string(), kind: z.string() }),
-  receivedBy: z.object({ id: z.string() }).optional(),
-  content: z.object({ type: z.literal("text"), text: z.string() }),
-  timestamps: z.object({ deliveredAt: z.string().nullish() }).optional(),
+  space: snapshot.extend({
+    kind: z.literal("direct"),
+    participantIds: z.array(z.string()).optional(),
+  }),
+  sentBy: snapshot.extend({ kind: z.string() }),
+  receivedBy: snapshot.extend({ kind: z.string().optional() }).optional(),
+  addressedTo: z.unknown().optional(),
+  content: z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("text"),
+      text: z.string(),
+      reaction: z.never().optional(),
+    }),
+    z.object({
+      type: z.literal("reaction"),
+      kind: z.literal("native"),
+      reaction: z.literal("like"),
+      action: z.never().optional(),
+      text: z.never().optional(),
+    }),
+  ]),
+  timestamps: z
+    .object({
+      deliveredAt: z.string().nullish(),
+      receivedAt: timestamp.optional(),
+    })
+    .optional(),
 });
 const traceSchema = z.object({
   trace_id: z.string(),
@@ -52,10 +82,19 @@ export function verifyPhoneTrace(run: Run, raw: unknown) {
   if (run.primitiveSource) {
     const event = run.steps.filter((s) => s.tool === "primitive");
     const spans = trace.spans.filter((s) => s.name === "florence.primitive");
-    if (event.length !== 1 || spans.length !== 1 ||
-        typeof event[0].output !== "string" ||
-        (run.primitiveSource === "verified") !== event[0].output.startsWith("I checked the original email in Primitive") ||
-        ![event[0].output, JSON.stringify(event[0].output)].includes(spans[0].output || "")) return false;
+    if (
+      event.length !== 1 ||
+      spans.length !== 1 ||
+      typeof event[0].output !== "string" ||
+      (run.primitiveSource === "verified") !==
+        event[0].output.startsWith(
+          "I checked the original email in Primitive",
+        ) ||
+      ![event[0].output, JSON.stringify(event[0].output)].includes(
+        spans[0].output || "",
+      )
+    )
+      return false;
   }
   const important = trace.spans.filter(
     (s) => milestones.includes(s.name) || s.name === "florence.stopped",
@@ -96,6 +135,67 @@ export function currentPhoneTask(db: DB, chore: string) {
 // Photon creates inbound messages before local receipt and outbound messages
 // after the local send attempt. Allow clock skew only across those boundaries.
 const photonClockSkewMs = 2_000;
+
+// Audit the event at the time Florence received it. An old completed run
+// must remain verifiable without interpreting a typed emoji as a decision.
+function recordedLike(
+  db: DB,
+  decision: Approval,
+  ask: Message,
+  answer: Message,
+  project: string,
+) {
+  const pin = db.photonSpace,
+    origin = answer.photonOrigin;
+  if (
+    decision.amountUsd !== 0 ||
+    decision.allowLike !== true ||
+    answer.privateKind !== "reaction" ||
+    answer.text !== "👍" ||
+    (answer.reactionSource !== "poll" && answer.reactionSource !== "webhook") ||
+    !ask.providerId ||
+    answer.reactionTo !== ask.providerId ||
+    ask.privateKind ||
+    ask.phoneOffer ||
+    ask.callbackOffer ||
+    answer.notification ||
+    answer.replyTo ||
+    answer.providerId ||
+    !pin ||
+    !origin ||
+    pin.senderId === pin.personId ||
+    origin.projectId !== project ||
+    origin.spaceId !== pin.spaceId ||
+    origin.senderId !== pin.senderId ||
+    origin.personId !== pin.personId ||
+    !timestamp.safeParse(origin.sentAt).success ||
+    ![
+      project,
+      pin.spaceId,
+      pin.senderId,
+      pin.personId,
+      ask.providerId,
+      answer.id,
+    ].every((v) => providerId.safeParse(v).success)
+  )
+    return false;
+  const sent = Date.parse(origin.sentAt),
+    received = Date.parse(answer.at);
+  return (
+    Date.parse(ask.at) <= sent &&
+    sent <= received &&
+    received - sent < 300_000 &&
+    !db.messages.some(
+      (m) =>
+        (m !== ask && m.providerId === ask.providerId) ||
+        m.id === ask.providerId ||
+        m.providerId === answer.id ||
+        (m !== answer &&
+          (m.id === answer.id || m.reactionTo === ask.providerId)),
+    ) &&
+    !db.approvals.some((a) => a !== decision && a.photonReplyId === answer.id)
+  );
+}
 
 export async function verifyConversation(
   db: DB,
@@ -153,17 +253,28 @@ export async function verifyConversation(
   const ask = notification("approval"),
     result = notification("result"),
     answer = inbound(decision.photonReplyId);
-  const reply = answer && parseApprovalReply(answer.text);
   if (
     !ask ||
     ask.text !== approvalPrompt(decision, run) ||
     !result ||
     result.text !== run.summary ||
-    !answer ||
-    !reply?.approve ||
-    (reply.id && !decision.id.endsWith(reply.id))
+    !answer
   )
     return "unmatched_messages";
+  const reaction = answer.privateKind === "reaction";
+  if (reaction) {
+    if (!recordedLike(db, decision, ask, answer, project))
+      return "unmatched_messages";
+  } else {
+    const reply = parseApprovalReply(answer.text);
+    if (
+      answer.reactionTo !== undefined ||
+      answer.reactionSource !== undefined ||
+      !reply?.approve ||
+      (reply.id && !decision.id.endsWith(reply.id))
+    )
+      return "unmatched_messages";
+  }
   const chain: Message[] = [];
   for (let i = 0; i < ids.length; i++) {
     const input = inbound(ids[i]);
@@ -225,14 +336,56 @@ export async function verifyConversation(
       remote.id !== id ||
       remote.projectId !== project ||
       remote.space.id !== target.spaceId ||
-      (m.direction === "in"
-        ? remote.content.text.trim()
-        : remote.content.text) !== m.text
+      [remote.space, remote.sentBy, remote.receivedBy].some(
+        (v) => v?.projectId !== undefined && v.projectId !== project,
+      )
+    )
+      return "provider_mismatch";
+    const participants = remote.space.participantIds;
+    if (
+      participants &&
+      (participants.length !== 2 ||
+        !participants.includes(target.personId) ||
+        !participants.includes(target.senderId))
+    )
+      return "provider_mismatch";
+    if (
+      m === answer &&
+      remote.parentMessageId != null &&
+      remote.parentMessageId !== ask.providerId
     )
       return "provider_mismatch";
     const created = Date.parse(remote.createdAt);
     if (!(created >= previous)) return "out_of_order";
     const local = Date.parse(m.at);
+    if (m === answer && reaction) {
+      if (
+        remote.content.type !== "reaction" ||
+        remote.parentMessageId !== ask.providerId ||
+        remote.createdAt !== answer.photonOrigin?.sentAt ||
+        remote.addressedTo !== undefined ||
+        (remote.receivedBy?.kind !== undefined &&
+          remote.receivedBy.kind !== "agent")
+      )
+        return "provider_mismatch";
+      const seen = Date.parse(
+        remote.timestamps?.receivedAt ?? remote.createdAt,
+      );
+      if (
+        seen < previous ||
+        seen > local ||
+        local - seen >= 300_000 ||
+        Math.abs(seen - created) > 10_000
+      )
+        return "out_of_order";
+    } else if (
+      remote.content.type !== "text" ||
+      (m.direction === "in"
+        ? remote.content.text.trim()
+        : remote.content.text) !== m.text
+    ) {
+      return "provider_mismatch";
+    }
     if (m.direction === "in") {
       if (created > local + photonClockSkewMs) return "out_of_order";
       if (

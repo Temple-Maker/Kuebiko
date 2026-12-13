@@ -10,7 +10,7 @@ import { config } from "@/lib/config";
 import { handleAvailabilityText } from "@/lib/personal/availability";
 import { handleMachineText } from "@/lib/personal/machine";
 import { researchForAgent } from "@/lib/personal/research";
-import { handleTaskTool } from "@/lib/personal/tasks";
+import { handleTaskTool, handleScheduleTool } from "@/lib/personal/tasks";
 import { update, type Message } from "@/lib/store";
 
 // Exercise the real planning loop, history and budget. Only decisions and
@@ -27,7 +27,10 @@ vi.mock(import("@/lib/autonomy/jobs"), async (original) => ({
 vi.mock("@/lib/autonomy/mail", () => ({ sendDirectedMail: vi.fn() }));
 vi.mock("@/lib/personal/research", () => ({ researchForAgent: vi.fn() }));
 vi.mock("@/lib/personal/machine", () => ({ handleMachineText: vi.fn() }));
-vi.mock("@/lib/personal/tasks", () => ({ handleTaskTool: vi.fn() }));
+vi.mock("@/lib/personal/tasks", () => ({
+  handleTaskTool: vi.fn(),
+  handleScheduleTool: vi.fn(),
+}));
 vi.mock(import("@/lib/personal/availability"), async (original) => ({
   ...(await original()),
   handleAvailabilityText: vi.fn(),
@@ -47,6 +50,17 @@ function use(
   args: Record<string, string>,
   call_id: string,
 ): Choice {
+  if (name === "research")
+    args = {
+      mode: "verify",
+      subject: "",
+      category: "",
+      criteria: "",
+      limitUSD: "",
+      quantity: "",
+      comparison: "none",
+      ...args,
+    };
   return {
     text: "",
     args,
@@ -176,8 +190,8 @@ it("keeps date constraints across a clarification, then revises the outing after
     { type: "function_call_output", call_id: "alternative", output: open },
   ]);
   expect(vi.mocked(researchForAgent).mock.calls).toEqual([
-    [first.args.query],
-    [second.args.query],
+    [first.args.query, "verify"],
+    [second.args.query, "verify"],
   ]);
   expect(result).toContain(answer);
   expect(result).toContain("https://aquarium.example.org/hours");
@@ -434,6 +448,27 @@ const trail = verified(
   "Web research · The center opens at 11.\nhttps://trail.example.org/visit",
 );
 
+it("checks a named lead with its missing facts without leaking quotation syntax", async () => {
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce({ status: "unverified", text: "No citation." })
+    .mockResolvedValueOnce(trail);
+  plan(
+    hours,
+    use(
+      "research",
+      { subject: "“Forest Trail Center”", query: "Tacoma; Saturday hours" },
+      "named",
+    ),
+    say("Opens at 11."),
+  );
+  expect(await converse("Find trail center hours.", web)).toContain("11");
+  expect(researchForAgent).toHaveBeenNthCalledWith(
+    2,
+    "Forest Trail Center Tacoma Saturday hours",
+    "verify",
+  );
+});
+
 it("lets the planner retry an interrupted read with the same query once", async () => {
   vi.mocked(researchForAgent)
     .mockResolvedValueOnce(outage)
@@ -448,7 +483,8 @@ it("lets the planner retry an interrupted read with the same query once", async 
     call_id: "hours",
     output: outage.text,
   });
-  expect(turns[1].allowed).toEqual(["research", "machine"]);
+  expect(turns[1].allowed).toEqual(["research"]);
+  expect(vi.mocked(think).mock.calls[1][3]).toBe(true);
   expect(turns[2].input.at(-1)).toEqual({
     type: "function_call_output",
     call_id: "retry",
@@ -528,8 +564,8 @@ it("rejects a duplicate after an uncited answer, then checks a distinct source",
     output: expect.stringMatching(/duplicate/),
   });
   expect(vi.mocked(researchForAgent).mock.calls).toEqual([
-    [hours.args.query],
-    [alternate.args.query],
+    [hours.args.query, "verify"],
+    [alternate.args.query, "verify"],
   ]);
   expect(reply).toContain("opens at 11");
 });
@@ -684,4 +720,639 @@ it.each([
   expect(
     await converse("Book an appointment at https://cedar.example.org", web),
   ).toBe(reply);
+});
+
+it.each([
+  [
+    "Please read the Cedar Studio form.",
+    "Please read the Cedar Studio form. https://cedar.example.org/form",
+  ],
+  [
+    "Read forms.gle/demo for Cedar Studio.",
+    "Read forms.gle/demo for Cedar Studio.",
+  ],
+])(
+  "retains the original request separately from any supplied alias URL — %s",
+  async (request, resolved) => {
+    vi.stubEnv(
+      "KUEBIKO_SITES",
+      JSON.stringify({ "Cedar Studio": "https://cedar.example.org/form" }),
+    );
+    plan(
+      use(
+        "browser",
+        { intent: "read", site: "Cedar Studio", search: "" },
+        "read",
+      ),
+    );
+    vi.mocked(requestWeb).mockResolvedValueOnce("Page needs a name.");
+    expect(await converse(request, web)).toBe("Page needs a name.");
+    expect(requestWeb).toHaveBeenCalledExactlyOnceWith(
+      resolved,
+      web,
+      "read",
+      "",
+      request,
+    );
+  },
+);
+
+it("checks actual calendars after a provider list without requiring comparison keywords", async () => {
+  const providerList = "Appointment providers\nCedar Studio\nJuniper Studio";
+  const empty =
+    "Cal.com shows no openings for Cedar Studio in the next 14 days.";
+  const available =
+    "Next openings for Juniper Studio\nThu, Dec 17, 10:30 AM PST\nhttps://cal.com/juniper/visit";
+  vi.mocked(handleAvailabilityText)
+    .mockResolvedValueOnce(providerList)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(available);
+  const turns = plan(
+    use("availability", { alias: "" }, "providers"),
+    use("availability", { alias: "Cedar Studio" }, "cedar"),
+    use("availability", { alias: "Juniper Studio" }, "juniper"),
+    say(
+      "Juniper Studio has an opening Thursday at 10:30 AM PST. https://fake.example.org",
+    ),
+  );
+  const result = await converse(
+    "Find the earliest opening between Cedar Studio and Juniper Studio.",
+    web,
+  );
+  expect(turns[1].input.at(-1)).toMatchObject({
+    call_id: "providers",
+    output: providerList,
+  });
+  expect(turns[2].input.at(-1)).toMatchObject({
+    call_id: "cedar",
+    output: empty,
+  });
+  expect(turns[3].allowed).toEqual([]);
+  expect(result).toContain("10:30 AM");
+  expect(result).toContain("https://cal.com/juniper/visit");
+  expect(result).not.toContain("fake.example.org");
+  expect(requestWeb).not.toHaveBeenCalled();
+});
+
+it("gives an explicitly unfinished answer one chance to pursue an unchecked lead", async () => {
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(
+      verified(
+        "Web research · The trail center is closed. Forest Lodge is nearby.\nhttps://trail.example.org/visit",
+      ),
+    )
+    .mockResolvedValueOnce(
+      verified(
+        "Web research · Forest Lodge opens at 8 am Saturday.\nhttps://lodge.example.org/hours",
+      ),
+    );
+  const turns = plan(
+    hours,
+    say("I don’t have verified hours for any other option."),
+    use(
+      "research",
+      { subject: "Forest Lodge", query: "Saturday hours" },
+      "backup",
+    ),
+    say("Go to Forest Lodge. It opens at 8 am."),
+  );
+  const reply = await converse("Find a trail center open Saturday.", web);
+  expect(reply).toContain("Forest Lodge");
+  expect(turns[2].input).toEqual(turns[1].input);
+  expect(turns[2].allowed).toEqual(["research"]);
+  expect(vi.mocked(think).mock.calls[2][3]).toBe(true);
+  expect(vi.mocked(think).mock.calls[2][0]).toContain("unresolved");
+  expect(researchForAgent).toHaveBeenLastCalledWith(
+    "Forest Lodge Saturday hours",
+    "verify",
+  );
+});
+
+it("does not reconsider the same gap indefinitely", async () => {
+  vi.mocked(researchForAgent).mockResolvedValueOnce(trail);
+  const gap = "I can’t verify the admission price.";
+  const turns = plan(hours, say(gap), say(gap));
+  expect(
+    await converse("Check the trail center hours and price.", web),
+  ).toContain(gap);
+  expect(turns).toHaveLength(3);
+  expect(researchForAgent).toHaveBeenCalledTimes(1);
+});
+
+it.each(["Jun 17 at 10:30 AM", "Dec 17 at 10:30 PM"])(
+  "falls back to the actual calendar when synthesis changes a slot to %s",
+  async (changed) => {
+    const slot =
+      "Next openings for Juniper Studio\nThu, Dec 17, 10:30 AM PST\nhttps://cal.com/juniper/visit";
+    vi.mocked(handleAvailabilityText).mockResolvedValueOnce(slot);
+    plan(
+      use("availability", { alias: "Juniper Studio" }, "juniper"),
+      say("Juniper Studio has an opening " + changed),
+    );
+    expect(await converse("When can I see Juniper Studio?", web)).toBe(slot);
+    expect(handleAvailabilityText).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  ["Cedar Studio on Thursday at 10:30 AM PST", false],
+  ["Cedar Studio on Monday at 10:30 AM PST", false],
+  ["Juniper Studio on Thursday at 10:30 AM PST", true],
+] as const)(
+  "checks the provider, day and time after public research — %s",
+  async (opening, matches) => {
+    const cedarUrl = "https://cal.com/cedar/visit";
+    const juniperUrl = "https://cal.com/juniper/visit";
+    const cedar = `Next openings for Cedar Studio (America/Los_Angeles)\nMon, Dec 14, 9:00 AM PST\n${cedarUrl}`;
+    const juniper = `Next openings for Juniper Studio (America/Los_Angeles)\nThu, Dec 17, 10:30 AM PST\n${juniperUrl}`;
+    const source = "https://river.example.org/parking";
+    const parking = "River Garage offers free parking.";
+    const answer = `There’s an opening at ${opening}. ${parking}`;
+    vi.mocked(handleAvailabilityText)
+      .mockResolvedValueOnce(cedar)
+      .mockResolvedValueOnce(juniper);
+    vi.mocked(researchForAgent).mockResolvedValueOnce(
+      verified(`Web research · ${parking}\n${source}`),
+    );
+    plan(
+      use("availability", { alias: "Cedar Studio" }, "cedar"),
+      use("availability", { alias: "Juniper Studio" }, "juniper"),
+      use("research", { query: "River Garage parking fees" }, "parking"),
+      say(answer),
+    );
+    const result = await converse(
+      "Check Cedar Studio and Juniper Studio for a Thursday opening. Is parking free at River Garage?",
+      web,
+    );
+    expect(researchForAgent).toHaveBeenCalledExactlyOnceWith(
+      "River Garage parking fees",
+      "verify",
+    );
+    expect(result).toBe(
+      matches
+        ? [`Web research · ${answer}`, source, cedarUrl, juniperUrl].join("\n")
+        : [cedar, juniper].join("\n\n"),
+    );
+  },
+);
+
+const rental = {
+  category: "bike rental",
+  limitUSD: "48",
+  quantity: "6",
+  comparison: "at_most",
+  criteria: "per bike per hour",
+  query: "Tacoma Saturday",
+};
+const checkShop = (subject: string, id: string) =>
+  use("research", { ...rental, subject }, id);
+const ride =
+  "Find two bikes for three hours in Tacoma Saturday for $48 total. Prefer Foxtrot Bikes.";
+const firstRate = (fact: string) =>
+  verified("Web research · " + fact + "\nhttps://foxtrot.example.org/rates");
+const otherRate = verified(
+  "Web research · Cedar Cycles charges $7 per bike per hour.\nhttps://cedar.example.org/rates",
+);
+
+it.each([
+  [
+    "Foxtrot Bikes costs $12 an hour.",
+    "find_matches",
+    "bike rental 8 dollars or less each per bike per hour Tacoma Saturday",
+  ],
+  [
+    "Foxtrot Bikes is closed. Cedar Cycles is nearby.",
+    "verify",
+    "Cedar Cycles Tacoma Saturday regular price per bike per hour",
+  ],
+])(
+  "chooses the scope of the next search from the actual evidence — %s",
+  async (fact, mode, expected) => {
+    // Hold the model choices constant. Only the observation changes.
+    vi.mocked(researchForAgent)
+      .mockResolvedValueOnce(firstRate(fact))
+      .mockResolvedValueOnce(otherRate);
+    const turns = plan(
+      checkShop("Foxtrot Bikes", "first"),
+      checkShop("Cedar Cycles", "next"),
+      say("Cedar Cycles costs $42."),
+    );
+    const reply = await converse(ride, web);
+    expect(vi.mocked(researchForAgent).mock.calls).toEqual([
+      [
+        "Foxtrot Bikes Tacoma Saturday regular price per bike per hour",
+        "verify",
+      ],
+      [expected, mode],
+    ]);
+    expect(reply).toContain("https://cedar.example.org/rates");
+    expect(turns[1].allowed).toEqual(["research", "machine"]);
+    expect(JSON.stringify(vi.mocked(metric).mock.calls)).not.toMatch(
+      /foxtrot|Cedar|Tacoma|48 dollars/i,
+    );
+  },
+);
+
+it("uses filtered discovery, fills the remaining gap on a primary source and preserves all citations", async () => {
+  const source = (name: string, fact: string) =>
+    verified(
+      "Web research · " +
+        fact +
+        "\nhttps://" +
+        name +
+        ".example.org/visit\nhttps://" +
+        name +
+        ".example.org/prices",
+    );
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(
+      source("first", "Foxtrot Bikes charges $15 per hour."),
+    )
+    .mockResolvedValueOnce(
+      source("guide", "The guide lists Cedar Cycles. Current fees unknown."),
+    )
+    .mockResolvedValueOnce(
+      source("cedar", "Cedar Cycles is open Saturday at $7 per bike per hour."),
+    );
+  const turns = plan(
+    checkShop("Foxtrot Bikes", "f"),
+    use("research", { ...rental, mode: "find_matches" }, "alternatives"),
+    checkShop("Cedar Cycles", "confirm"),
+    say("Cedar Cycles costs $42. https://made-up.example.net"),
+  );
+  const reply = await converse(ride, web);
+  expect(vi.mocked(researchForAgent).mock.calls.map((x) => x[1])).toEqual([
+    "verify",
+    "find_matches",
+    "verify",
+  ]);
+  expect(vi.mocked(think).mock.calls[2][0]).toMatch(/official page/);
+  expect(turns[3].allowed).toEqual([]);
+  expect(reply.match(/https:\/\//g)).toHaveLength(6);
+  expect(reply).toContain("https://cedar.example.org/prices");
+  expect(reply).not.toContain("made-up");
+});
+
+it("keeps the exact name suggested by the user regardless of accents and punctuation", async () => {
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(firstRate("Closed."))
+    .mockResolvedValueOnce(otherRate);
+  plan(
+    checkShop("Foxtrot Bikes", "first"),
+    checkShop("Velo d'Or", "next"),
+    say("The second shop works."),
+  );
+  await converse(ride + " My other choice is Vélo d’Or.", web);
+  expect(researchForAgent).toHaveBeenLastCalledWith(
+    "Velo d'Or Tacoma Saturday regular price per bike per hour",
+    "verify",
+  );
+});
+
+it("doesn't promote a candidate list to a verified recommendation if synthesis fails", async () => {
+  vi.mocked(researchForAgent).mockResolvedValueOnce(
+    verified(
+      "Web research · Try an unknown rental.\nhttps://guess.example.org/",
+    ),
+  );
+  plan(use("research", { mode: "find_matches", ...rental }, "leads"));
+  const reply = await converse(ride, web);
+  expect(reply).toMatch(/couldn’t verify/);
+  expect(reply).not.toContain("unknown rental");
+});
+
+it("rejects coordinates in new search fields before looking anything up", async () => {
+  plan(
+    use(
+      "research",
+      { mode: "find_matches", ...rental, criteria: "37.774912, -122.419476" },
+      "unsafe",
+    ),
+  );
+  expect(await converse(ride, web)).toMatch(/city or neighborhood/);
+  expect(researchForAgent).not.toHaveBeenCalled();
+});
+
+it("uses a different source strategy for the same terms without repeating identical lookups", async () => {
+  const q = "local theatre matinee";
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce({ status: "unverified", text: "Missing source." })
+    .mockResolvedValueOnce(
+      verified(
+        "Web research · Forest Stage has one.\nhttps://forest.example.org/",
+      ),
+    );
+  plan(
+    use("research", { query: q }, "first"),
+    use(
+      "research",
+      {
+        mode: "find_matches",
+        category: "local theatre",
+        criteria: "matinee",
+        query: "",
+      },
+      "match",
+    ),
+    say("Forest Stage has a matinee."),
+  );
+  await converse("Find a local theatre with a matinee.", web);
+  expect(vi.mocked(researchForAgent).mock.calls).toEqual([
+    [q, "verify"],
+    [q, "find_matches"],
+  ]);
+});
+
+it.each([
+  ["40", "2", "at_most", "20 dollars or less each"],
+  ["40", "2", "under", "19.99 dollars or less each"],
+  ["10.01", "3", "at_most", "3.33 dollars or less each"],
+  ["0", "3", "at_most", "free"],
+])(
+  "applies a %s dollar cap across %s equal units (%s)",
+  async (limitUSD, quantity, comparison, unit) => {
+    vi.mocked(researchForAgent).mockResolvedValueOnce(otherRate);
+    plan(
+      use(
+        "research",
+        {
+          mode: "find_matches",
+          category: "gallery",
+          query: "Portland Saturday",
+          criteria: "adult admission",
+          limitUSD,
+          quantity,
+          comparison,
+        },
+        "find",
+      ),
+      say("Still checking the hours."),
+    );
+    await converse("Find a gallery in Portland on Saturday.", web);
+    expect(researchForAgent).toHaveBeenCalledExactlyOnceWith(
+      "gallery " + unit + " adult admission Portland Saturday",
+      "find_matches",
+    );
+  },
+);
+
+it("keeps a lookup on the named place when only one fact is missing", async () => {
+  const visit = {
+    category: "indoor museum",
+    criteria: "open 2 pm to 4 pm",
+    limitUSD: "40",
+    quantity: "2",
+    comparison: "at_most",
+  };
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(firstRate("Saturday hours are 10 am to 5 pm."))
+    .mockResolvedValueOnce(firstRate("Admission costs $25 per adult."))
+    .mockResolvedValueOnce(
+      firstRate("Art Hall, open Saturday 11 am to 6 pm, has $8 tickets."),
+    );
+  plan(
+    use(
+      "research",
+      {
+        ...visit,
+        goal: "find_option",
+        subject: "River Center",
+        query: "Seattle Saturday",
+      },
+      "check",
+    ),
+    use(
+      "research",
+      {
+        ...visit,
+        goal: "check_only",
+        subject: "River Center admission price",
+        query: "Seattle official tickets",
+      },
+      "missing",
+    ),
+    use(
+      "research",
+      {
+        ...visit,
+        mode: "verify",
+        subject: "River Center",
+        query: "Seattle Saturday admission",
+      },
+      "match",
+    ),
+    say("Art Hall costs $16 for two."),
+  );
+  const reply = await converse(
+    "Find an indoor museum in Seattle for two on Saturday, 2 to 4 pm, up to $40 total. We prefer River Center.",
+    web,
+  );
+  expect(vi.mocked(researchForAgent).mock.calls).toEqual([
+    ["River Center Seattle Saturday regular price open 2 pm to 4 pm", "verify"],
+    [
+      "River Center admission price Seattle official tickets regular price open 2 pm to 4 pm",
+      "verify",
+    ],
+    [
+      "indoor museum 20 dollars or less each open 2 pm to 4 pm Seattle Saturday",
+      "find_matches",
+    ],
+  ]);
+  expect(reply).toContain("Art Hall");
+  expect(vi.mocked(think).mock.calls[2][3]).toBe(true);
+});
+
+it("separates a written date from an adjacent time window", async () => {
+  const museum = {
+    mode: "find_matches",
+    criteria: "open",
+    category: "gallery",
+  };
+  vi.mocked(researchForAgent).mockResolvedValueOnce(otherRate);
+  plan(
+    use(
+      "research",
+      { ...museum, query: "Paris December 15 2026 2 to 4 pm" },
+      "day",
+    ),
+    say("Open."),
+  );
+  await converse(
+    "Find a Paris gallery open December 15, 2026, 2 to 4 pm.",
+    web,
+  );
+  expect(researchForAgent).toHaveBeenCalledExactlyOnceWith(
+    "gallery open Paris December 15 2026 at 2 to 4 pm",
+    "find_matches",
+  );
+});
+
+it("reconsiders an offer to look for a solution the user already requested", async () => {
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(firstRate("The only rate is $12 per hour."))
+    .mockResolvedValueOnce(otherRate);
+  const turns = plan(
+    checkShop("Foxtrot Bikes", "first"),
+    say("That exceeds the cap. I can look for one that fits if you want."),
+    use("research", { ...rental, mode: "find_matches" }, "next"),
+    say("Cedar Cycles costs $42."),
+  );
+  const result = await converse(ride, web);
+  expect(result).toContain("$42");
+  expect(turns[2].allowed).toEqual(["research"]);
+  expect(vi.mocked(think).mock.calls[1][0]).toContain("8 dollars or less each");
+  expect(requestWeb).not.toHaveBeenCalled();
+});
+
+it("computes the group total for a single published adult price before accepting the plan", async () => {
+  const price = verified(
+    "Web research · Adult general admission is listed as $39.95 on the official ticket page.\nhttps://gallery.example.org/price",
+  );
+  vi.mocked(researchForAgent).mockResolvedValueOnce(price);
+  const turns = plan(
+    use(
+      "research",
+      {
+        mode: "verify",
+        goal: "check_only",
+        subject: "River Center",
+        limitUSD: "40",
+        quantity: "2",
+        comparison: "at_most",
+        query: "adult admission",
+      },
+      "price",
+    ),
+    say("Both tickets are only $39.95."),
+  );
+  const reply = await converse(
+    "Check only River Center, does $40 cover both adult admissions?",
+    web,
+  );
+  expect(reply).toContain("$79.90");
+  expect(reply).toContain("exceeds");
+  expect(reply).not.toContain("Both tickets");
+  expect(vi.mocked(think).mock.calls[1][3]).toBe(false);
+  expect(turns).toHaveLength(2);
+  expect(researchForAgent).toHaveBeenCalledTimes(1);
+});
+
+it("continues a flexible request when a verified individual ticket exceeds the computed limit", async () => {
+  const budget = {
+    goal: "find_option",
+    limitUSD: "40",
+    quantity: "2",
+    comparison: "at_most",
+    category: "indoor museum",
+    criteria: "adult admission open Saturday 2 pm to 4 pm",
+    query: "Tacoma",
+  };
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(firstRate("Adult general admission is $40."))
+    .mockResolvedValueOnce(otherRate);
+  const turns = plan(
+    use("research", { ...budget, subject: "River Center" }, "original"),
+    use("research", { ...budget, mode: "find_matches" }, "alternatives"),
+    say("The second option fits."),
+  );
+  const result = await converse(
+    "Find an indoor museum for two up to $40. We'd prefer River Center.",
+    web,
+  );
+  expect(vi.mocked(think).mock.calls[1][3]).toBe(true);
+  expect(turns[1].allowed).toEqual(["research"]);
+  expect(vi.mocked(think).mock.calls[1][0]).toContain("$80");
+  expect(vi.mocked(researchForAgent).mock.calls[1][0]).toContain(
+    "20 dollars or less each",
+  );
+  expect(result).toContain("second option");
+});
+
+it.each([
+  "Admission is $40 total for two people.",
+  "Adult tickets are $30 or $15 depending on the day.",
+  "The ticket bundle is $40 for two.",
+  "$40 each for nonmembers. No charge today.",
+])("leaves ambiguous or mixed rates to the planner — %s", async (fact) => {
+  vi.mocked(researchForAgent).mockResolvedValueOnce(firstRate(fact));
+  plan(
+    use(
+      "research",
+      {
+        goal: "check_only",
+        subject: "River Center",
+        limitUSD: "40",
+        quantity: "2",
+        comparison: "at_most",
+        query: "price",
+      },
+      "p",
+    ),
+    say("Please check the ticket conditions."),
+  );
+  const reply = await converse(
+    "Check River Center prices for two with $40.",
+    web,
+  );
+  expect(reply).not.toContain("$80");
+});
+
+it("only exposes a current signed reminder request to the schedule tool", async () => {
+  const text =
+    "Can you remind me to water my plants every 2 minutes for an hour?";
+  const args = {
+    title: "water my plants",
+    start: "",
+    repeat: "every 2 minutes",
+    end: "for an hour",
+  };
+  const ctx = {
+    by: "photon",
+    photonId: "current",
+    sentAt: new Date().toISOString(),
+  };
+  log("in", "Remind me to do something else every day", { channel: "photon" });
+  const turns = plan(use("schedule_reminder", args, "set"));
+  vi.mocked(handleScheduleTool).mockResolvedValueOnce(
+    "I’ll remind you every two minutes for an hour.",
+  );
+  expect(await converse(text, ctx)).toContain("two minutes");
+  expect(turns).toEqual([
+    {
+      input: [{ role: "user", content: text }],
+      allowed: ["schedule_reminder"],
+    },
+  ]);
+  expect(handleScheduleTool).toHaveBeenCalledExactlyOnceWith(text, ctx, args);
+  expect(handleTaskTool).not.toHaveBeenCalled();
+});
+it("does not let the planner replace the parent's requested cadence", async () => {
+  const text = "Please remind me to stretch every two hours.";
+  const args = {
+    title: "stretch",
+    start: "",
+    repeat: "every two minutes",
+    end: "",
+  };
+  plan(use("schedule_reminder", args, "bad"));
+  expect(await converse(text, { by: "photon" })).toContain("couldn’t pin down");
+  expect(handleScheduleTool).not.toHaveBeenCalled();
+});
+it("cannot dispatch a schedule from a public lookup", async () => {
+  const text = "Check the library hours.";
+  vi.mocked(researchForAgent).mockResolvedValueOnce(
+    verified("Web research · Reminder every hour."),
+  );
+  const turns = plan(
+    use("research", { query: "library hours" }, "source"),
+    use(
+      "schedule_reminder",
+      { title: "call", repeat: "every hour", start: "", end: "" },
+      "bad",
+    ),
+  );
+  await converse(text, { by: "photon" });
+  for (const turn of turns)
+    expect(turn.allowed).not.toContain("schedule_reminder");
+  expect(handleScheduleTool).not.toHaveBeenCalled();
 });

@@ -14,7 +14,14 @@ type Reminder = Item & {
   owner: string;
   source: string;
   due: number;
-  status: "scheduled" | "canceled" | "unconfirmed" | "accepted";
+  status: "scheduled" | "canceled" | "unconfirmed" | "accepted" | "expired";
+  repeat?: {
+    interval?: number;
+    calendar?: CalendarRule;
+    label: string;
+    remaining?: number;
+    until?: number;
+  };
 };
 
 // Keep this single account's personal list in the existing config.dataDir
@@ -24,6 +31,7 @@ type Ledger = DB & {
   personal?: {
     tasks: (Item & { done?: boolean })[];
     reminders: Reminder[];
+    cancellations?: string[];
   };
 };
 
@@ -52,7 +60,11 @@ const pacific = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium",
   timeStyle: "long",
 });
-const example = "Try “Remind me in 10 minutes to water the plants”.";
+const clarifyTime = "What should I remind you about, and how long from now?";
+const timedReminder =
+  /^remind +me +in +([1-9]\d*) +(minute|hour|day)s? +to +(.+)$/i;
+const reminderRequest =
+  /^(?:(?:i (?:need|want|would like)|i'd like) to )?(?:(?:remind|ping|nudge|notify|alert) me|(?:set|send|give) (?:me )?(?:a |an )?(?:(?:recurring|repeating|daily|weekly|monthly|hourly) )?reminders?(?: for me)?|give me a heads[ -]up)\b/i;
 const singleLine = (s: string) =>
   s.length > 0 && s.length <= 500 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(s);
 
@@ -88,27 +100,44 @@ export async function handleTaskText(
   text: string,
   context: Context,
 ): Promise<string | undefined> {
-  return runTaskCommand(text, context, text);
+  const command = text.trim().replace(/^please +/i, "");
+  // Parse all timing constraints together before accepting an initial delay.
+  // Unresolved requests can use the agent's structured scheduling tool.
+  const parts = scheduleParts(text);
+  if (parts)
+    return runTaskCommand("", context, text, parts);
+  if (recurringReminder(text)) return;
+  // Preserve the user's exact title in a direct command. For ordinary
+  // phrasing, normalize one reminder request and verify the original text.
+  if (!timedReminder.test(command)) {
+    const normalized = intent(text);
+    if (
+      normalized &&
+      (timedReminder.test(normalized) || normalized === "My reminders")
+    )
+      return runTaskCommand(normalized, context, text);
+  }
+  return runTaskCommand(command, context, text);
 }
 
 function runTaskCommand(
-  text: string,
+  command: string,
   context: Context,
   originalText: string,
+  parts?: ScheduleParts,
 ): string | undefined {
-  const command = text.trim().replace(/^please +/i, "");
   const add = /^add +(?:a +)?task\b[ :]*(.*)$/is.exec(command);
   const list = /^(?:(?:show|list) +)?(?:my +)?(tasks|reminders)[?.!]?$/i.exec(
     command,
   );
-  const finish = /^(complete +task|cancel +reminder)\b(.*)$/is.exec(command);
-  const remind = /^remind +me\b/i.test(command);
-  if (!add && !list && !finish && !remind) return;
+  const finish = /^complete +task\b(.*)$/is.exec(command);
+  const cancel = cancellation(command);
+  const remind = !!parts || /^remind +me\b/i.test(command);
+  if (!add && !list && !finish && !remind && !cancel) return;
   const phone = context.by === "photon";
   if (!phone && context.by !== "web")
     return "Use your own chat or paired phone for personal requests.";
-  if (remind && !phone)
-    return "Set reminders from your paired phone. " + example;
+  if (remind && !phone) return "I can set reminders from your paired phone.";
 
   try {
     return update((db: Ledger) => {
@@ -123,14 +152,16 @@ function runTaskCommand(
         phone &&
         (!timestamp.safeParse(sentAt).success ||
           !Number.isFinite(sentMs) ||
-          sentMs > now + 5000)
+          sentMs > now + 5000 ||
+          ((cancel || remind || list) && now - sentMs >= 5 * 60_000))
       )
         return "I couldn’t verify the time of that message. Nothing changed.";
 
-      const { tasks, reminders } = (db.personal ??= {
+      db.personal ??= {
         tasks: [],
         reminders: [],
-      });
+      };
+      const { tasks, reminders } = db.personal;
       const visible = (item: Item) =>
         !phone || !item.owner || item.owner === owner;
       if (list) {
@@ -143,14 +174,14 @@ function runTaskCommand(
             : "No open tasks. Try “Add task return the books”.";
         }
         const rows = reminders.flatMap((r, i) => {
-          if (!visible(r) || r.status === "canceled" || r.status === "accepted")
+          if (!visible(r) || (r.status !== "scheduled" && r.status !== "unconfirmed"))
             return [];
           const detail =
             r.status === "unconfirmed"
-              ? "Delivery unconfirmed. I won’t retry automatically."
+              ? "Delivery unconfirmed. I won’t retry automatically." + (r.repeat ? " Repeats stopped." : "")
               : r.owner !== owner
                 ? "Phone pairing changed."
-                : pacific.format(r.due);
+                : scheduleLabel(r);
           return [`${i + 1}. ${r.text} · ${detail}`];
         });
         return rows.length
@@ -159,29 +190,64 @@ function runTaskCommand(
       }
 
       if (finish) {
-        const task = /^complete/i.test(finish[1]);
-        const n = Number(/^ +#?([1-9]\d*)[.!]?$/.exec(finish[2])?.[1]);
-        const item = task ? tasks[n - 1] : reminders[n - 1];
-        if (!item || !visible(item))
-          return task
-            ? "Check the number in “My tasks”."
-            : "Check the number in “My reminders”.";
+        const n = Number(/^ +#?([1-9]\d*)[.!]?$/.exec(finish[1])?.[1]);
+        const item = tasks[n - 1];
+        if (!item || !visible(item)) return "Which task did you finish?";
         if (sentMs < item.createdAt)
           return "That message predates the item. Nothing changed.";
-        if (task) {
-          if (tasks[n - 1].done) return `Task ${n} is already complete.`;
-          tasks[n - 1].done = true;
-          return `Completed task ${n}.`;
+        if (item.done) return `Task ${n} is already complete.`;
+        item.done = true;
+        return `Completed task ${n}.`;
+      }
+
+      if (cancel) {
+        // Resolve against this locked snapshot only. A replay after another
+        // cancellation must never turn an ambiguous title into a unique one.
+        if (source) {
+          const seen = (db.personal.cancellations ??= []);
+          if (seen.includes(source)) return "I already handled that request.";
+          seen.push(source);
         }
+        const matches = reminders.flatMap((r, i) => {
+          if (!visible(r)) return [];
+          if (cancel.number !== undefined)
+            return i + 1 === cancel.number ? [i + 1] : [];
+          if (
+            (r.status !== "scheduled" && !(r.repeat && r.status === "unconfirmed")) ||
+            (cancel.title && titleKey(r.text) !== cancel.title)
+          )
+            return [];
+          return [i + 1];
+        });
+        if (!matches.length)
+          return "I couldn’t find that pending reminder. Nothing changed.";
+        if (matches.length > 1)
+          return (
+            "Which reminder should I cancel?\n" +
+            matches
+              .map((n) => {
+                const r = reminders[n - 1];
+                return `${n}. ${r.text} · ${pacific.format(r.due)}`;
+              })
+              .join("\n")
+          );
+        const [n] = matches;
         const r = reminders[n - 1];
+        if (sentMs < r.createdAt)
+          return "That message predates the reminder. Nothing changed.";
         if (r.status === "canceled")
           return `Reminder ${n} is already canceled.`;
+        if (r.status === "expired") return "That reminder has already ended.";
+        if (r.status === "unconfirmed" && r.repeat) {
+          r.status = "canceled";
+          return "I canceled future reminders. The current one may already be on its way.";
+        }
         if (r.status === "unconfirmed")
           return `Delivery of reminder ${n} is unconfirmed. I can’t cancel it or send it again.`;
         if (r.status === "accepted")
           return `Reminder ${n} was already sent. I can’t cancel it.`;
         r.status = "canceled";
-        return `Canceled reminder ${n}.`;
+        return r.repeat ? `I canceled the repeating reminder to ${r.text}.` : `Canceled reminder ${n}. ${r.text}`;
       }
 
       if (add) {
@@ -195,46 +261,241 @@ function runTaskCommand(
       }
 
       if (!source || !owner) return "Set reminders from your paired phone.";
-      const match =
-        /^remind +me +in +([1-9]\d*) +(minute|hour|day)s? +to +(.+)$/i.exec(
-          command,
-        );
-      if (!match || !singleLine(match[3].trim())) return example;
       if (reminders.some((r) => r.source === source))
         return "I already handled that reminder request.";
-      const unit = match[2].toLowerCase();
-      const minutes = unit === "day" ? 1440 : unit === "hour" ? 60 : 1;
-      const due = sentMs + Number(match[1]) * minutes * 60_000;
-      if (!Number.isFinite(new Date(due).getTime())) return example;
+      const match = timedReminder.exec(command);
+      const plan = parts ?? (match && { title: match[3].trim(), start: match[1]+" "+match[2], repeat: "", end: "" });
+      if (!plan || !singleLine(plan.title)) return clarifyTime;
+      const schedule = computeSchedule(plan, sentMs);
+      if (!schedule) return plan.repeat
+        ? "When should the reminders start, how often should they repeat, and when should they stop? I haven’t set anything yet."
+        : "What time should I remind you? Please include AM or PM for a clock time.";
+      const {due, repeat} = schedule;
       if (due <= now)
         return "That time has already passed. No reminder was set.";
-      const title = match[3].trim();
-      reminders.push({
-        text: title,
-        createdAt: now,
-        owner,
-        source,
-        due,
-        status: "scheduled",
-      });
-      return `Reminder ${reminders.length} set for ${pacific.format(due)}. ${title}`;
+      const item: Reminder = { text: plan.title, createdAt: now, owner, source, due, repeat, status: "scheduled" };
+      reminders.push(item);
+      return repeat
+        ? `I’ll remind you to ${item.text}. ${scheduleLabel(item)}.`
+        : `Reminder ${reminders.length} set for ${pacific.format(due)}. ${item.text}`;
     });
   } catch {
     return "I couldn’t access your personal list. Check it before trying again.";
   }
 }
 
-// The planner can suggest a command but cannot supply its content or target.
-// Derive a single equivalent command independently from the user's request.
-function intent(raw: string): string | undefined {
+function phrasing(raw: string) {
   if (typeof raw !== "string" || !singleLine(raw)) return;
-  const text = raw
+  return raw
     .trim()
     .replaceAll("’", "'")
     .replace(/ +/g, " ")
     .replace(/[.!?]+$/, "")
-    .replace(/^(?:please )?(?:(?:could|would|can|will) you )?(?:please )?/i, "")
-    .replace(/,? please$/i, "");
+    .replace(
+      /^(?:please )?(?:(?:could|would|can|will) you |i(?:'d like| want) you to )?(?:please )?/i,
+      "",
+    )
+    .replace(/,? (?:please|thanks|thank you)$/i, "");
+}
+
+function recurringReminder(raw: string) {
+  const text = phrasing(raw);
+  return (
+    !!text &&
+    reminderRequest.test(text) &&
+    /\b(?:every|each|recurring|repeat(?:ed|ing)?|daily|nightly|hourly|weekly|monthly|yearly|weekdays|weekends|on (?:mon|tues|wednes|thurs|fri|satur|sun)days)\b/i.test(
+      text,
+    )
+  );
+}
+
+type ScheduleParts = { title: string; start: string; repeat: string; end: string };
+
+// Dates use the paired sender's clock. A relative interval is elapsed time,
+// whereas a calendar recurrence follows the Pacific wall clock through DST.
+function durationMs(raw: string) {
+  const value = raw.trim().toLowerCase()
+    .replace(/^(?:in|for|after|every|each) +/, "")
+    .replace(/^(?:like,?|about|around|roughly) +/, "");
+  if (/^(?:half an|a half|half) hour$/.test(value)) return 30 * 60_000;
+  if (value === "hourly") return 3_600_000;
+  const amount = /^(?:([a-z]+|[1-9]\d*) *)?(minutes?|mins?|hours?|hrs?|days?|weeks?)$/.exec(value);
+  if (!amount || (!amount[1] && amount[2].endsWith("s"))) return;
+  const count = quantity(amount[1] ?? "one");
+  const unit = amount[2][0];
+  const ms = count * (unit === "w" ? 10080 : unit === "d" ? 1440 : unit === "h" ? 60 : 1) * 60_000;
+  if (Number.isSafeInteger(ms) && ms > 0) return ms;
+}
+
+function quantity(raw: string) {
+  const words: Record<string, number> = {
+    a:1, an:1, one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10,
+    eleven:11, twelve:12, fifteen:15, twenty:20, thirty:30, forty:40, fortyfive:45, sixty:60,
+  };
+  return words[raw.toLowerCase()] ?? Number(raw);
+}
+
+function scheduleLabel(r: Reminder) {
+  if (!r.repeat) return pacific.format(r.due);
+  const {label, remaining, until} = r.repeat;
+  const limit = remaining !== undefined ? ` · ${remaining} remaining`
+    : until !== undefined ? " until " + pacific.format(until) : " until canceled";
+  return `Next: ${pacific.format(r.due)} · ${label}${limit}`;
+}
+
+function computeSchedule(parts: ScheduleParts, anchor: number): Pick<Reminder, "due" | "repeat"> | undefined {
+  const start = parts.start.trim();
+  const repeat = parts.repeat.trim();
+  const delay = durationMs(start);
+  const calendar = delay ? undefined : calendarSchedule(start, repeat, anchor);
+  const interval = !calendar && /^(?:every |each |hourly$)/i.test(repeat) ? durationMs(repeat) : undefined;
+  const due = delay ? anchor + delay : !start && interval ? anchor + interval
+    : interval ? calendarSchedule(start, "", anchor)?.due : calendar?.due;
+  if (due === undefined || !Number.isFinite(new Date(due).getTime())) return;
+  if (!repeat) return parts.end ? undefined : { due };
+  if (!interval && !calendar?.calendar) return;
+  const rule: NonNullable<Reminder["repeat"]> = {
+    interval, calendar: calendar?.calendar, label: calendar?.label ?? repeat.toLowerCase(),
+  };
+  if (parts.end) {
+    const end = parts.end.trim().toLowerCase();
+    const count = /^(?:for )?(?:a total of )?(\d+|[a-z]+) (?:times?|occurrences?|reminders?)(?: total)?$/.exec(end);
+    if (count) {
+      rule.remaining = quantity(count[1]);
+      if (!Number.isSafeInteger(rule.remaining) || rule.remaining < 1) return;
+    } else {
+      const duration = /^for /.test(end) ? durationMs(end.replace(/^for (?:the next )?/, "")) : undefined;
+      const until = /^until (.+)$/.exec(end)?.[1];
+      rule.until = duration ? anchor + duration : until ? calendarSchedule(until, "", anchor)?.due : undefined;
+      if (rule.until === undefined || !Number.isFinite(new Date(rule.until).getTime()) || rule.until < due) return;
+    }
+  }
+  return { due, repeat: rule };
+}
+
+const cadence = /\b(?:every|each|daily|hourly|weekly|monthly|weekdays|weekends)\b/i;
+const unsafeRequest = /[;&`]|https?:|www\.|\b(?:no|not|never|without|unless|if|instead|ignore|except|but|or|cannot|dont|wont|cant|maybe|pretend|hypothetical)\b|n't\b|\b(?:and|then|also) +(?:cancel|book|submit|send|email|add|delete|pay)\b/i;
+
+// Fast path for explicit schedules, in either word order. A richer request
+// is left for the planner to separate into grounded spans of the same message.
+function scheduleParts(raw: string): ScheduleParts | undefined {
+  const text = phrasing(raw);
+  if (!text || unsafeRequest.test(text)) return;
+  const prefix = reminderRequest.exec(text);
+  if (!prefix) return;
+  const repeating = recurringReminder(raw);
+  if (!repeating && !/\b(?:at|today|tomorrow|noon|midnight|on)\b/i.test(text)) return;
+  let rest = text.slice(prefix[0].length).trim().replace(/,? (?:please|thanks)\d?$/i, "");
+  const end = repeating ? / (until .+|(?:for )?(?:the next )?(?:\d+|[a-z]+) (?:times?|occurrences?|reminders?)(?: total)?|for (?:the next )?(?:\d+|[a-z]+) (?:minutes?|hours?|days?|weeks?))$/i.exec(rest)?.[1] ?? "" : "";
+  if (end) rest = rest.slice(0,-end.length).trim().replace(/,$/, "");
+  // A second timing clause may follow the activity.
+  const trailing = /(?:,? +(?:[-–—] +)?(?:and +)?(?:then +)?(?:(?:remind me|repeat) +)?)((?:every|each|daily|weekly|hourly|monthly)\b.+|daily|weekly|hourly|monthly)$/i.exec(rest);
+  let repeat = cadence.exec(prefix[0])?.[0] ?? "";
+  if (trailing && !/\bto\b/i.test(trailing[1])) {
+    if (repeat) return;
+    repeat = trailing[1].replace(/ (?:after that|from then on)(?: too)?$/i, "");
+    rest = rest.slice(0, trailing.index).trim();
+  }
+  const before = /^(.+?) to (.+)$/i.exec(rest);
+  const after = /^to (.+?)(?: ((?:in|at|on|tomorrow|today|noon|midnight)\b.*))?$/i.exec(rest);
+  if (!before && !after) return;
+  const title = (after?.[1] ?? before![2]).trim();
+  let start = (after ? after[2] ?? "" : before![1]).trim();
+  if (cadence.test(start)) {
+    if (repeat) return;
+    repeat = start;
+    start = "";
+  }
+  if (!start && !repeat || repeating !== !!repeat || cadence.test(title)) return;
+  if (!repeat && durationMs(start)) return;
+  return {title, start, repeat, end};
+}
+
+const proposalSchema = z.object({
+  title: z.string().min(1), start: z.string(), repeat: z.string(), end: z.string(),
+}).strict();
+
+// The agent chooses the spans. It cannot supply its own text, turn a one-off
+// request into a series, or drop a count, stop condition or later instruction.
+export async function handleScheduleTool(
+  originalText: string,
+  context: Context,
+  proposal: Record<string,string>,
+): Promise<string | undefined> {
+  const parts = proposalSchema.safeParse(proposal).data;
+  const text = phrasing(originalText);
+  if (!parts || !text || context.by !== "photon" || unsafeRequest.test(text)) return;
+  if (!/\b(?:remind(?:ers?)?|ping|nudge|notify|alert|heads[ -]up)\b/i.test(text)) return;
+  if (!parts.start && !parts.repeat || parts.end && !parts.repeat) return;
+  let remainder = originalText;
+  for (const span of Object.values(parts).sort((a,b)=>b.length-a.length)) {
+    if (!span) continue;
+    const at = remainder.indexOf(span);
+    if (span !== span.trim() || at < 0 ||
+      /[\p{L}\d]/u.test(remainder[at-1] ?? "") ||
+      /[\p{L}\d]/u.test(remainder[at+span.length] ?? "")) return;
+    remainder = remainder.slice(0,at) + " " + remainder.slice(at+span.length);
+  }
+  if (cadence.test(parts.title) || cadence.test(parts.start) ||
+    !/\b(?:remind(?:ers?)?|ping|nudge|notify|alert|heads[ -]up)\b/i.test(remainder)) return;
+  if (/\d|\b(?:every|each|until|daily|weekly|monthly|hourly|twice|times|today|tomorrow|minutes?|hours?|days?|weeks?|morning|evening|cancel|reschedule|email|says|saying|draft|quote|example|explain|instead|stop)\b/i.test(
+    remainder.replace(/please1[.!?]*$/i,"")
+  )) return;
+  const direct = scheduleParts(originalText);
+  if (direct && (titleKey(direct.title) !== titleKey(parts.title) ||
+    !!direct.repeat !== !!parts.repeat || !!direct.end !== !!parts.end)) return;
+  if (parts.repeat && !cadence.test(parts.repeat)) return;
+  return runTaskCommand("", context, originalText, parts);
+}
+
+const titleKey = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replaceAll("’", "'")
+    .replace(/ +/g, " ")
+    .replace(/[.!?]+$/, "")
+    .trim();
+
+// A name must match the whole reminder title. Never infer an appointment,
+// task or follow-up action from a bare "cancel" or a partial title.
+function cancellation(
+  raw: string,
+): { number?: number; title?: string } | undefined {
+  const text = phrasing(raw);
+  if (!text) return;
+  const target =
+    /^(?:cancel|stop|remove|delete|drop|clear|get rid of|i no longer need|i don't need) (?:the |my |that |this )?(?:(?:recurring|repeating) )?(.+)$/i
+      .exec(text)?.[1]
+      .replace(/ anymore$/i, "")
+      .replace(/^reminding me (?:about|to) /i, "reminder to ");
+  if (
+    !target ||
+    /[;&\n]|\b(?:and|or|but|unless|if|instead|then|also|not|never|except)\b|n't\b/i.test(
+      target,
+    )
+  )
+    return;
+  const number = /^reminder (?:number )?#?([1-9]\d*)$/i.exec(target);
+  if (number) return { number: Number(number[1]) };
+  if (/^reminder$/i.test(target)) return {};
+  const name =
+    /^reminders? (?:to|for|about) (.+)$/i.exec(target)?.[1] ??
+    /^(.+?) reminders?$/i.exec(target)?.[1];
+  if (
+    !name ||
+    !titleKey(name) ||
+    /^(?:all|every|another|any|last|next|first|second|third|other)$/i.test(name)
+  )
+    return;
+  return { title: titleKey(name) };
+}
+
+// The planner can suggest a command but cannot supply its content or target.
+// Derive a single equivalent command independently from the user's request.
+function intent(raw: string): string | undefined {
+  const text = phrasing(raw);
+  if (!text || recurringReminder(raw)) return;
   if (
     /[;&`]|https?:|www\.|\b(?:no|not|never|without|avoid|stop|unless|if|instead|ignore|except|but|or|then|also|and|cannot|dont|wont|cant)\b|n't\b/i.test(
       text,
@@ -245,6 +506,18 @@ function intent(raw: string): string | undefined {
   )
     return;
 
+  if (
+    /^(?:(?:show|list|read)(?: me)? |what are |do i have any |any )?(?:my |the )?(?:pending |upcoming |scheduled )?reminders(?: coming up| pending| left| scheduled| set)?$/i.test(
+      text,
+    ) ||
+    /^what (?:upcoming |pending )?reminders (?:do i have|have i set|are there|are (?:pending|coming up)|did i set)(?: coming up| pending| scheduled| set| left)?$/i.test(
+      text,
+    ) ||
+    /^what (?:are you going to|will you|did i ask you to|have i asked you to) remind me (?:about|of)$/i.test(
+      text,
+    )
+  )
+    return "My reminders";
   const list =
     /^(?:(?:show|list|read)(?: me)? |what are |do i have any )?(?:my )?(tasks|reminders)$/i.exec(
       text,
@@ -258,23 +531,22 @@ function intent(raw: string): string | undefined {
       text,
     );
   if (done) return "Complete task " + done[1];
-  const cancel =
-    /^(?:cancel|remove|delete) (?:my )?reminder #?([1-9]\d*)$/i.exec(text);
-  if (cancel) return "Cancel reminder " + cancel[1];
+  const cancel = cancellation(raw);
+  if (cancel?.number) return "Cancel reminder " + cancel.number;
   const add =
     /^(?:add|put) (.+) (?:to|on) my (?:tasks|(?:task|to-?do) list)$/i.exec(
       text,
     ) ?? /^(?:add|create) (?:a )?task[ :]+(.+)$/i.exec(text);
   if (add) return "Add task " + add[1];
 
-  const request =
-    /^(?:(?:remind|ping|nudge|notify) me|set a reminder(?: for me)?) (.+)$/i.exec(
-      text,
-    )?.[1];
-  if (!request) return;
+  const prefix = reminderRequest.exec(text);
+  if (!prefix) return;
+  const request = text.slice(prefix[0].length).trim();
   const first = /^(?:in|for) (.+?) to (.+)$/i.exec(request);
   const last = /^to (.+) in (.+)$/i.exec(request);
-  const delay = (first?.[1] ?? last?.[2])?.toLowerCase();
+  const delay = (first?.[1] ?? last?.[2])
+    ?.toLowerCase()
+    .replace(/^(?:like,?|about|around|roughly) /, "");
   const title = first?.[2] ?? last?.[1];
   if (!delay || !title) return;
   const words: Record<string, number> = {
@@ -291,11 +563,11 @@ function intent(raw: string): string | undefined {
     thirty: 30,
     sixty: 60,
   };
-  const amount = /^([a-z]+|[1-9]\d*) (minutes?|mins?|hours?|hrs?|days?)$/.exec(
+  const amount = /^([a-z]+|[1-9]\d*) *(minutes?|mins?|hours?|hrs?|days?)$/.exec(
     delay,
   );
   let minutes: number;
-  if (/^(?:half an|a half) hour$/.test(delay)) minutes = 30;
+  if (/^(?:half an|a half|half) hour$/.test(delay)) minutes = 30;
   else if (amount) {
     const count = words[amount[1]] ?? Number(amount[1]);
     minutes =
@@ -318,36 +590,55 @@ export async function handleTaskTool(
 
 export async function dispatchDueReminders(
   send: (body: string, id: string) => Promise<boolean>,
-  nowMs = Date.now(),
+  nowMs?: number,
 ): Promise<number> {
   let count = 0;
   try {
     // Avoid locking or rewriting the shared ledger on idle timer ticks.
     const snapshot: Ledger = read();
     const owner = pairing(snapshot);
-    if (!owner || !Number.isFinite(nowMs)) return 0;
+    const tick = nowMs ?? Date.now();
+    if (!owner || !Number.isFinite(tick)) return 0;
     const due = (r: Reminder) =>
-      r.status === "scheduled" && r.owner === owner && r.due <= nowMs;
+      r.status === "scheduled" && r.owner === owner && r.due <= tick;
     const ready = snapshot.personal?.reminders.filter(due) ?? [];
-    for (const { source } of ready.sort((a, b) => a.due - b.due)) {
+    for (const { source, due: occurrence } of ready.sort((a, b) => a.due - b.due)) {
       const claim = update((db: Ledger) => {
         const r = db.personal?.reminders.find((item) => item.source === source);
-        if (!r || !due(r) || r.owner !== pairing(db)) return;
+        if (!r || !due(r) || r.due !== occurrence || r.owner !== pairing(db)) return;
+        if (r.repeat?.until !== undefined && (nowMs ?? Date.now()) > r.repeat.until) {
+          r.status = "expired";
+          return;
+        }
         // Persist before I/O. On a crash, timeout or ambiguous acknowledgment
         // this stays visible as unconfirmed and is never picked up again.
         r.status = "unconfirmed";
-        return r.text;
+        return {text:r.text, key: r.repeat ? digest(source + ":" + occurrence) : source};
       });
       if (!claim) continue;
       try {
-        if ((await send("Reminder · " + claim, "reminder_" + source)) !== true)
+        if ((await send("Reminder · " + claim.text, "reminder_" + claim.key)) !== true)
           continue;
       } catch {
         continue;
       }
       update((db: Ledger) => {
         const r = db.personal?.reminders.find((item) => item.source === source);
-        if (r?.status === "unconfirmed") r.status = "accepted";
+        // An in-flight cancellation or pairing change wins over a late ack.
+        if (r?.status !== "unconfirmed" || r.due !== occurrence || owner !== pairing(db)) return;
+        r.status = "accepted";
+        const rule = r.repeat;
+        if (!rule || (rule.remaining !== undefined && --rule.remaining <= 0)) return;
+        // Advance from the original cadence to one future slot. Even after
+        // downtime or a slow provider call there is no backlog of messages.
+        const after = Math.max(tick, nowMs ?? Date.now());
+        const next = rule.interval
+          ? occurrence + (Math.floor((after-occurrence)/rule.interval)+1)*rule.interval
+          : rule.calendar && nextCalendar(rule.calendar, after);
+        if (!next || next <= after || !Number.isFinite(new Date(next).getTime()) ||
+          (rule.until !== undefined && next > rule.until)) return;
+        r.due = next;
+        r.status = "scheduled";
       });
       count++;
     }
@@ -356,4 +647,182 @@ export async function dispatchDueReminders(
     // Parsing errors can include fragments of private text.
     throw Error("Could not access the reminder ledger.");
   }
+}
+
+// Calendar days are UTC encodings of Pacific civil dates, never delivery
+// timestamps. Only pacificInstant converts a wall clock into an instant.
+type CalendarRule = { minute: number } & (
+  | { weekdays: number[] }
+  | { monthDay: number }
+);
+const civilDay = 86_400_000;
+const civilLimit = Date.UTC(10000, 0, 1);
+const weekdayNames = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split(" ");
+const monthNames = "january february march april may june july august september october november december".split(" ");
+const pacificParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric", month: "numeric", day: "numeric",
+  hour: "numeric", minute: "numeric", hourCycle: "h23",
+});
+
+function pacificWall(ms: number) {
+  const p: Record<string, number> = {};
+  for (const part of pacificParts.formatToParts(ms))
+    if (part.type !== "literal") p[part.type] = Number(part.value);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+}
+
+function pacificInstant(day: number, minute: number) {
+  const wall = day + minute * 60_000;
+  // Sample both sides of any Pacific transition. Round-tripping rejects
+  // spring gaps and trying the earlier offset first selects just one fold.
+  for (const probe of [day, day + civilDay]) {
+    const instant = wall + (probe - pacificWall(probe));
+    if (pacificWall(instant) === wall) return instant;
+  }
+}
+
+function calendarMatches(rule: CalendarRule, day: number) {
+  const date = new Date(day);
+  return "monthDay" in rule
+    ? date.getUTCDate() === rule.monthDay
+    : rule.weekdays.includes(date.getUTCDay());
+}
+
+function nextCalendar(rule: CalendarRule, afterMs: number): number | undefined {
+  if (!(afterMs >= 0 && afterMs < civilLimit) ||
+      !Number.isInteger(rule.minute) || rule.minute < 0 || rule.minute >= 1440)
+    return;
+  const today = Math.floor(pacificWall(afterMs) / civilDay) * civilDay;
+  // The longest supported interval skips a short month or one DST gap.
+  for (let day = today; day < today + 93 * civilDay && day < civilLimit; day += civilDay) {
+    if (!calendarMatches(rule, day)) continue;
+    const due = pacificInstant(day, rule.minute);
+    if (due !== undefined && due > afterMs) return due;
+  }
+}
+
+function clockMinute(text: string) {
+  if (text === "noon") return 720;
+  if (text === "midnight") return 0;
+  const ampm = /^(0?[1-9]|1[0-2])(?::([0-5]\d))? *([ap])\.?m\.?$/.exec(text);
+  if (ampm)
+    return (Number(ampm[1]) % 12) * 60 + Number(ampm[2] ?? 0) +
+      (ampm[3] === "p" ? 720 : 0);
+  const clock = /^(00|1[3-9]|2[0-3]):([0-5]\d)$/.exec(text);
+  if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+}
+
+function calendarParts(raw: string) {
+  const text = raw.trim().toLowerCase().replace(/ +/g, " ")
+    .replace(/ (?:pacific(?: time)?|pt)$/, "");
+  const at = /^(?:(.+) )?at (.+)$/.exec(text);
+  if (at) {
+    const minute = clockMinute(at[2]);
+    if (minute === undefined) return;
+    return { phrase: at[1] ?? "", minute };
+  }
+  const minute = clockMinute(text);
+  return { phrase: minute === undefined ? text : "", minute };
+}
+
+function calendarOrdinal(n: number) {
+  const suffix = n >= 11 && n <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th";
+  return String(n) + suffix;
+}
+
+function weekdayIndex(name: string) {
+  return weekdayNames.findIndex((day) => day.toLowerCase() === name);
+}
+
+function firstCivilDay(spec: string, today: number, minute: number, anchorMs: number) {
+  const date = new Date(today);
+  const passed = (day: number) =>
+    day < today || (day === today && (pacificInstant(day, minute) ?? Infinity) <= anchorMs);
+  if (!spec || spec === "today") return today;
+  if (spec === "tomorrow") return today + civilDay;
+  const weekday = weekdayIndex(spec);
+  if (weekday !== -1) {
+    const day = today + ((weekday - date.getUTCDay() + 7) % 7) * civilDay;
+    return passed(day) ? day + 7 * civilDay : day;
+  }
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(spec);
+  const named = /^([a-z]+) (\d{1,2})(st|nd|rd|th)?(?:,? (\d{4}))?$/.exec(spec);
+  if (!iso && !named) return;
+  const month = iso ? Number(iso[2]) - 1 : monthNames.indexOf(named![1]);
+  const n = Number(iso?.[3] ?? named?.[2]);
+  if (month < 0 || month > 11 || n < 1 || n > 31) return;
+  if (named?.[3] && named[2] + named[3] !== calendarOrdinal(n)) return;
+  const year = iso?.[1] ?? named?.[4];
+  const first = year ? Number(year) : date.getUTCFullYear();
+  // A yearless February 29 can be eight years away across a century.
+  for (let y = first; y <= first + (year ? 0 : 8) && y < 10000; y++) {
+    const day = Date.UTC(y, month, n);
+    if (new Date(day).getUTCDate() === n && !passed(day)) return day;
+  }
+}
+
+function calendarCadence(text: string, first: number, minute: number) {
+  text = text.replace(/^each /, "every ");
+  const date = new Date(first);
+  const weekly = (weekdays: number[], label: string) => ({
+    calendar: { minute, weekdays }, label,
+  });
+  if (/^(?:daily|every day)$/.test(text))
+    return weekly([0, 1, 2, 3, 4, 5, 6], "every day");
+  if (/^(?:weekdays|every weekday)$/.test(text))
+    return weekly([1, 2, 3, 4, 5], "every weekday");
+  if (/^(?:weekends|every weekend day)$/.test(text))
+    return weekly([0, 6], "every Saturday and Sunday");
+  if (/^(?:weekly|every week)$/.test(text))
+    return weekly([date.getUTCDay()], "every " + weekdayNames[date.getUTCDay()]);
+  const monthly = /^(?:monthly|every month)(?: on (?:the )?([1-9]|[12]\d|3[01])(st|nd|rd|th)?)?$/.exec(text);
+  if (monthly) {
+    const monthDay = Number(monthly[1] ?? date.getUTCDate());
+    const ordinal = calendarOrdinal(monthDay);
+    if (monthly[2] && monthly[1] + monthly[2] !== ordinal) return;
+    return { calendar: { minute, monthDay }, label: "every month on the " + ordinal };
+  }
+  const named = /^(?:(?:weekly|every week) on |every )(.+)$/.exec(text);
+  if (!named && !/days$/.test(text)) return;
+  const days = (named?.[1] ?? text.replace(/^on /, ""))
+    .split(/, (?:and )?| and /)
+    .map((day) => weekdayIndex(day.replace(/s$/, "")));
+  if (days.includes(-1) || new Set(days).size !== days.length) return;
+  return weekly(days, "every " + days.map((day) => weekdayNames[day]).join(", "));
+}
+
+function calendarSchedule(
+  start: string,
+  repeat: string,
+  anchorMs: number,
+): { due: number; calendar?: CalendarRule; label?: string } | undefined {
+  if (!(anchorMs >= 0 && anchorMs < civilLimit)) return;
+  const from = calendarParts(start);
+  const cadence = calendarParts(repeat);
+  if (!from || !cadence ||
+      (from.minute === undefined) === (cadence.minute === undefined)) return;
+  const minute = from.minute ?? cadence.minute!;
+  const spec = from.phrase.replace(/^(?:starting )?(?:on )?/, "");
+  const today = Math.floor(pacificWall(anchorMs) / civilDay) * civilDay;
+  const first = firstCivilDay(spec, today, minute, anchorMs);
+  if (first === undefined || first >= civilLimit) return;
+  if (spec === "today" && (pacificInstant(first, minute) ?? Infinity) <= anchorMs)
+    return;
+  if (!repeat.trim()) {
+    let due = pacificInstant(first, minute);
+    if (!spec && due !== undefined && due <= anchorMs)
+      due = pacificInstant(first + civilDay, minute);
+    return due !== undefined && due > anchorMs ? { due } : undefined;
+  }
+  const plan = calendarCadence(cadence.phrase, first, minute);
+  if (!plan || (spec && !calendarMatches(plan.calendar, first))) return;
+  const boundary = pacificInstant(first, 0);
+  if (boundary === undefined) return;
+  const due = nextCalendar(plan.calendar, Math.max(anchorMs, boundary - 1));
+  if (due === undefined) return;
+  const h = Math.floor(minute / 60);
+  const clock = (h % 12 || 12) + ":" + String(minute % 60).padStart(2, "0") +
+    (h >= 12 ? " PM" : " AM");
+  return { due, calendar: plan.calendar, label: plan.label + " at " + clock + " Pacific" };
 }

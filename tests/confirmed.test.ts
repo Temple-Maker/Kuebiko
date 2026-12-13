@@ -222,6 +222,13 @@ async function phone(text: string) {
       id: photonId,
       direction: "in",
       channel: "photon",
+      photonOrigin: {
+        personId: "human",
+        spaceId: "space",
+        senderId: "line",
+        projectId: "project",
+        sentAt,
+      },
       text,
       at: sentAt,
     }),
@@ -247,9 +254,11 @@ async function phone(text: string) {
   return response;
 }
 async function preview() {
-  expect(await phone("reserve with Test Coach")).toContain("reserve option 1");
-  const review = await phone("reserve option 1");
-  return review!.match(/^confirm reservation [a-f0-9]{6}$/m)![0];
+  expect(await phone("reserve with Test Coach")).toContain(
+    "Which time works for you?",
+  );
+  expect(await phone("1")).toContain("Should I book this time");
+  return "yes";
 }
 it("blocks an identical prior booking at offer time and again before submission", async () => {
   setupBooking();
@@ -257,7 +266,7 @@ it("blocks an identical prior booking at offer time and again before submission"
   manual();
   expect(await phone(approve)).not.toContain("confirmed your booking");
   expect(await phone("reserve with Test Coach")).not.toContain(
-    "reserve option 1",
+    "Which time works for you?",
   );
   expect(transport.mock.calls.every(([, init]) => init?.method === "GET")).toBe(
     true,

@@ -1,6 +1,6 @@
 # Kuebiko build log
 
-All times are Pacific on 13 December 2026. This demo uses only synthetic data.
+All times are Pacific on 13 December 2026. The controlled clinic uses synthetic records. Personal phone trials and provider checks are labeled separately.
 
 ## 11:20 · Phase 0
 
@@ -71,3 +71,19 @@ The paired phone completed a $0 booking in the test clinic. Provider records, th
 The private server now handles free-form conversation, background preferences and proactive follow-ups. A signed physical phone reminder was acknowledged and delivered exactly once about eight seconds after its due time. Both provider records and handset receipt matched. An isolated public survey exercised a real Notte browser and smol planner. The first attempts stopped when a completed field was selected again. The operator now omits actionable references for completed controls. A later run asked for a missing answer, filled both fields and matched a new confirmation to one correct form submission. Test data only.
 
 A separate operator-authorized free reservation returned an accepted provider receipt. That experiment did not originate on the phone. Another form rejected a callback request. A read-only check confirmed required SMS consent was unchecked. The operator stopped before acting and a single notification reached the paired conversation. The controlled inbox worked, while Primitive rejected attempts to send to unapproved external recipients. No external delivery is claimed.
+
+## 13:54 · Approval by reaction
+
+A physical phone liked an offer to look up a public phone number. The signed Photon webhook handled the native reaction automatically and sent the number once. The reaction targeted the right message and the provider confirmed one delivered reply. This run excluded polling. An earlier reaction in the pilot needed manual handling. The phone lookup never granted permission to submit a form.
+
+A separate, expressly approved callback request reached site validation after four fills, a consent click and one submission attempt. The original trace did not identify a field or a verified receipt. No retry. The new observer recognized all five fields on the blank live form. Detached copies identified an invalid email and a missing phone number separately. A labeled phone-field simulation then produced one provider-confirmed iMessage through the progress handler. Those simulations cannot establish the cause of the earlier rejection.
+
+## 14:02 · Proactive follow-ups
+
+A phone user paused follow-ups and created an unsent test draft. The draft became eligible while the pause was active, with zero notifications. After resuming, the user received one warning, dismissed it and discarded the draft. Provider history matched each reply, and the user confirmed the result on the handset. No email was sent.
+
+## 14:11 · Notes, media and private delivery
+
+Two example documents were generated from fictional notes with the live planner. A separate isolated production web chat asked for missing notes, built a meeting brief and returned one Letter page through a private download. Authorized GET succeeded, anonymous access returned 401 and a modified query returned 404. Signed webhook tests used a real PDF renderer with simulated Photon upload and delivery. No physical PDF delivery is claimed. Synthetic audio, image and PDF samples were also read with the model. Phone media intake was exercised with provider fixtures.
+
+The public browser passed an isolated Notte and smol survey retest. It paused for a missing answer, answered a side question, resumed with the supplied color and matched one receipt. A separate read-only planning exercise recovered from a closed venue. A two-person budget search still missed qualifying venues. Later changes passed replays of the evidence, with a fresh live check pending.
