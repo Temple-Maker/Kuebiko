@@ -111,3 +111,9 @@ An unresolved callback can now be closed by a clear update from the same parent.
 ## 14:48 · Repository transfer
 
 The public project moved to [Temple-Maker/Kuebiko](https://github.com/Temple-Maker/Kuebiko) with its commit history intact. The [recorded demo](https://temple-maker.github.io/Kuebiko/) uses the same 36 trials. The pinned file from the new owner matched the original byte for byte.
+
+## 14:56 · Reminder cancellation and phone test
+
+Two live plant reminders were stopped manually before delivery. Neither sent an alert. An abbreviated cancellation had fallen through to a generic question that lost the previous receipt. Signed test messages now cover a short retraction, a named answer, a list request during a clarification, and a reply aimed at the wrong reminder. A new live cancellation remains unverified.
+
+The paired conversation showed read receipts. In a separate rehearsal, a previously verified correction cleared a simulated missing-number error. That check triggered a single practice question by iMessage, with no actionable approval or submission.

@@ -141,6 +141,78 @@ const unchanged = (dir: string) => {
     expect(fs.existsSync(path.join(dir, file))).toBe(false);
 };
 
+const reminderList =
+  "Reminders\n1. stretch · 10:00 AM\n2. water the plants · every 2 hours";
+function running() {
+  const { dir } = waiting();
+  save(dir, "status.json", {
+    status: "running",
+    detail: "Working.",
+    events: 2,
+    at: moment,
+    host,
+  });
+  return dir;
+}
+
+it.each([
+  [reminderList, "Cancel it"],
+  [reminderList, "Cancel that watering plants one"],
+  [
+    "Which reminder should I cancel?\n1. stretch\n2. water the plants",
+    "Cancel that one.",
+  ],
+  ["When should I remind you to water the plants?", "Actually, cancel it nvm"],
+  ["What should I remind you about in 15 minutes?", "Cancel it."],
+  ["I’ll remind you to water the plants. Every 2 hours.", "Never mind."],
+  ["Reminder 2 set for 10:30 AM. water the plants", "Please cancel it."],
+])("keeps a running web job separate from %s → %s", (prompt, text) => {
+  const dir = running();
+  outbound(prompt);
+  expect(turn(text) ?? "").not.toMatch(/browser to stop/i);
+  expect(fs.existsSync(path.join(dir, "stop"))).toBe(false);
+  expect(current()?.status.status).toBe("running");
+  expect(controls.start).not.toHaveBeenCalled();
+});
+
+it("honors the reminder thread even when a later web update intervened", () => {
+  const dir = running();
+  const parent = outbound(reminderList);
+  outbound("I’m checking the website.");
+  expect(turn("Cancel that watering plants one", parent)).toMatch(/reminder/i);
+  expect(fs.existsSync(path.join(dir, "stop"))).toBe(false);
+});
+
+it("keeps a web field unchanged after a reminder time choice", () => {
+  const { dir } = waiting();
+  const request = incoming("Remind me to water the plants at 8.");
+  outbound("Do you mean 8 AM or 8 PM?", { replyTo: request.photonId });
+  expect(turn("Cancel it")).toMatch(/reminder/i);
+  unchanged(dir);
+});
+
+it.each([
+  "Stop web task",
+  "Please stop the web task.",
+  "Please stop the web task now.",
+  "Stop the browser, please.",
+  "Cancel the form.",
+  "Don't submit it.",
+  "Stop!",
+])("still stops a browser explicitly after a reminder list for %s", (text) => {
+  const dir = running();
+  outbound(reminderList);
+  expect(turn(text)).toMatch(/browser to stop/i);
+  expect(get(dir, "stop")).toBe(true);
+});
+
+it("lets an immediate web question supersede an earlier reminder list", () => {
+  outbound(reminderList, { at: at(-2000) });
+  const { dir, parent } = waiting();
+  expect(turn("Cancel it", parent)).toMatch(/browser to stop/i);
+  expect(get(dir, "stop")).toBe(true);
+});
+
 it.each([
   ["oakland", "oakland"],
   ["san jose", "san jose"],

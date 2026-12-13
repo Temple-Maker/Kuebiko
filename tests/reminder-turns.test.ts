@@ -401,3 +401,67 @@ it("preserves the duration limit after a greeting", async () => {
     await dispatchDueReminders(send, clock + i * 1200000);
   expect(send).toHaveBeenCalledTimes(3);
 });
+
+const plants =
+  "Can you set a reminder for me to water my plants? Every 2 minutes";
+it.each(["0", "1"])(
+  "cancels an immediate change of mind without losing another series (rich %s)",
+  async (mode) => {
+    vi.stubEnv("KUEBIKO_RICH_MESSAGES", mode);
+    await message("Remind me in 30 minutes to print tickets.");
+    const r = await message(plants);
+    expect(r.text).not.toContain("?.");
+    expect(timers()[1]).toMatchObject({
+      text: "water my plants",
+      due: clock + 120000,
+    });
+    vi.setSystemTime(clock + 14000);
+    const id = randomUUID();
+    const parent = mode === "1" ? r.providerId : undefined;
+    const reply = await message(
+      "Actually, cancel it nvm",
+      parent,
+      Date.now(),
+      id,
+    );
+    expect(reply.text).toMatch(/cancel.*water my plants/i);
+    await message("Actually, cancel it nvm", parent, Date.now(), id);
+    const list = await message("Hey Florence, what’s my list of reminders?");
+    expect(list.text).toContain("print tickets");
+    expect(list.text).not.toContain("plants");
+    expect(timers().map((r) => r.status)).toEqual(["scheduled", "canceled"]);
+    expect(await dispatchDueReminders(vi.fn(), clock + 600000)).toBe(0);
+  },
+);
+
+it("can finish an earlier cancellation question by naming the activity", async () => {
+  const receipt = await message(plants);
+  vi.setSystemTime(clock + 14000);
+  // Restore the prior version's unresolved interaction, without executing
+  // the cancellation against the new code in this fixture.
+  await message("What reminders do I have?");
+  update((db) => {
+    db.messages.at(-2)!.text = "Actually, cancel it nvm";
+    db.messages.at(-1)!.text =
+      "I haven’t changed your list. Which task or reminder did you mean?";
+  });
+  vi.setSystemTime(clock + 39000);
+  const result = await message("The watering plants one");
+  expect(receipt.providerId).toBeTruthy();
+  expect(result.text).toMatch(/cancel.*water my plants/i);
+  expect(timers()[0].status).toBe("canceled");
+  expect(await dispatchDueReminders(vi.fn(), clock + 120000)).toBe(0);
+});
+
+it.each([
+  "Read my tasks",
+  "Can you list my tasks please?",
+  "What’s on my to-do list?",
+  "Hey Florence, show me what tasks I have",
+])("a list request doesn't become a reminder title: %s", async (command) => {
+  await message("Add task return library books");
+  await message("Remind me in 15 minutes");
+  const result = await message(command);
+  expect(result.text).toContain("return library books");
+  expect(timers()).toHaveLength(0);
+});

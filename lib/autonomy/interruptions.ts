@@ -40,6 +40,30 @@ function stopRequested(s: string) {
   );
 }
 
+// The reminder handler gets first choice of a cancellation. If it couldn't
+// resolve one, a reply to its list or question cannot stop a background job.
+function reminderContext(ctx: Context) {
+  const channel = ctx.by === "photon" ? "photon" : "console";
+  const thread = read().messages.filter((m) => m.channel === channel);
+  const prompt = ctx.parentMessageId
+    ? thread.findLast((m) => m.providerId === ctx.parentMessageId)
+    : thread.at(-2);
+  if (!prompt || prompt.direction !== "out" || prompt.failed) return false;
+  if (/\b(?:reminders?|remind you)\b/i.test(prompt.text)) return true;
+  // A time choice (“Do you mean 8 AM or 8 PM?”) can omit the subject.
+  if (!/^Do you mean /i.test(prompt.text)) return false;
+  const request = thread[thread.indexOf(prompt) - 1];
+  return (
+    request?.direction === "in" &&
+    /\b(?:reminders?|(?:remind|ping|nudge|notify|alert) me)\b/i.test(
+      request.text,
+    )
+  );
+}
+
+const explicitWebStop =
+  /^(?:(?:can|could|would) you )?(?:please )?(?:stop|cancel) (?:the |this |that |my )?(?:(?:web|browser) (?:task|request|form|submission)|browser|form|submission)(?:$|[,.!?;—-]| (?:please|now|because|and)\b)|\b(?:don't|dont|do not|never) (?:submit|fill|enter|book|proceed)\b|\bwrong (?:site|clinic|form|provider|website)\b/i;
+
 const statusRequest = /^(?:web (?:task )?status|status of my web task)[?.!]?$/i;
 const resumeRequest =
   /^(?:(?:please |let's )?(?:resume|continue|go back to|back to)(?: (?:the |my |that |this )?(?:web |browser )?(?:form|task|request|question))?|(?:(?:i'm|i am|im) )?ready(?: to continue)?(?: now)?|where were we|what (?:do you (?:still )?need|were you asking))(?:,? please)?[?.!]?$/i;
@@ -300,7 +324,15 @@ export function handleWebTurn(
     }
     return stopped;
   };
-  const cancel = stopRequested(s);
+  const explicit = explicitWebStop.test(s);
+  const cancel = explicit || stopRequested(s);
+  if (
+    cancel &&
+    !explicit &&
+    !/^(?:please )?stop[.!]*$/i.test(s) &&
+    reminderContext(ctx)
+  )
+    return "Did you mean a reminder or the web task? I haven’t canceled either.";
   const fieldNo =
     waiting && !site && /^no(?:,? (?:thanks|thank you))?[.!]?$/i.test(s);
   // A conversational no belongs to one proposal. The explicit emergency

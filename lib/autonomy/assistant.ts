@@ -14,13 +14,14 @@ import {
   groundedReminder,
 } from "./reminder-plan";
 import { isWebStatusQuestion, webStatusFallback } from "./web-recap";
-import { handleTaskTool, handleScheduleTool } from "../personal/tasks";
+import { handleTaskChange, handleTaskTool, handleScheduleTool } from "../personal/tasks";
 import { researchForAgent } from "../personal/research";
 import { overBudget, planSearch } from "./search";
 import {
   mismatchedSlot,
   missingProvider,
   ReadAttempts,
+  unsupportedListReceipt,
   unsupportedReceipt,
 } from "./recovery";
 import {
@@ -95,7 +96,7 @@ const tools = [
   ),
   capability(
     "organize",
-    "Read or update the user's private tasks and reminders. Normalize the requested action to one command. Preserve exact title. A reminder needs a duration.",
+    "Read or update private tasks and reminders only when explicitly requested in this message. Merely mentioning an activity is not a request to save it. Preserve the exact title. A reminder needs a duration.",
     {
       command:
         "My tasks | My reminders | Add task ... | Complete task N | Cancel reminder N | Remind me in N minutes to ...",
@@ -358,6 +359,8 @@ export async function converse(text: string, ctx: Context): Promise<string> {
     return "I can use a pin only when you share it on your paired phone.";
   if (secret.test(text))
     return "Keep credentials and payment details out of chat. What should I help you do?";
+  const task = handleTaskChange(text, ctx);
+  if (task !== undefined) return task;
   if (isWebStatusQuestion(text)) return webStatusFallback;
   if (missingProvider(text))
     return "Which provider or clinic should I use? You can also send a public appointment link.";
@@ -375,6 +378,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
     : [
         "You are Florence, a resourceful personal assistant in a private conversation. Understand ordinary language. You choose and combine tools as needed. Answer simple questions, jokes, writing and brainstorming directly. Do not turn casual chat into instructions for operating software. Plain text for iMessage. No Markdown markup. Default under 700 characters unless asked for depth.",
         "Use recent conversation for references and constraints. Resume unfinished plans at the missing fact. Treat earlier findings as leads, never permission for action.",
+        "A casual mention of something to do is conversation. Offer practical help without implying it is on a list. Only the organizer can report saved tasks, reminders, cancellations or an empty list. Chat history cannot establish list contents.",
         "You have at most three reads. Keep goal equal to the user's overall objective on every lookup. For planning, recommendations and finding a suitable option, use find_option even while checking the first choice or resolving missing details. Use check_only for a factual question or when alternatives are excluded. No booking still permits public research.",
         "Verify preferences against hard constraints. If a preference fails, change strategy. When no promising lead was named, use find_matches by category and decisive filters. Carry the original limitUSD, quantity and comparison on each lookup. The tool computes the unit ceiling. Never repeat a dollar limit in criteria or query. Prefer free options if allowed. For missing evidence keep the public subject unchanged and target a primary source. Honor limits on alternatives.",
         "Plan outings with realistic timing, location, transport, budget and alternatives. If location is missing ask one short question. Check current facts with research. A preference may be replaced to meet a hard constraint. Every part of a plan must meet all hard constraints for the full requested duration. For a single-place request, stay at that place throughout. No extra stops, suggestions or assumptions. If a required fact remains unknown, state the gap without recommending that option.",
@@ -447,8 +451,13 @@ export async function converse(text: string, ctx: Context): Promise<string> {
           .slice(0, 1800);
         if (isLocationText(prose))
           return "I couldn’t verify a public place without sharing a location. Which neighborhood should I check?";
-        if (unsupportedReceipt(prose, text))
+        if (unsupportedReceipt(prose, text)) {
+          if (unsupportedListReceipt(prose, text))
+            return /\breminders?\b/i.test(prose + " " + text)
+              ? "I haven’t checked or changed your reminders."
+              : "I haven’t changed your task list. What would you like help with?";
           return "I don’t have a verified result for that action yet.";
+        }
         if (schedules.length && mismatchedSlot(prose, schedules)) {
           const hours = reports.findLast((report) =>
             independentHours(text, report.query, report.text, providers),

@@ -999,3 +999,221 @@ it.each([
   expect(await poll(start + 12 * minute)).toBe(0);
   expect(send).not.toHaveBeenCalled();
 });
+
+const splitRequest =
+  "Can you set a reminder for me to water my plants? Every 2 minutes";
+const shortRetraction = "Actually, cancel it nvm";
+const oldQuestion =
+  "I haven’t changed your list. Which task or reminder did you mean?";
+const wateringAnswer = "The watering plants one";
+
+function acceptedPhoneReply(replyTo: string, text: string) {
+  update((db) => {
+    db.messages.push({
+      id: "reply-" + randomUUID(),
+      channel: "photon",
+      direction: "out",
+      at: new Date().toISOString(),
+      text,
+      replyTo,
+      providerId: randomUUID(),
+      mocked: false,
+    });
+  });
+  vi.setSystemTime(Date.now() + 10_000);
+}
+
+async function splitReminder(other?: string) {
+  config.photon.mock = false;
+  if (other) await phone(other);
+  const request = inbound(splitRequest);
+  const reply = await chat(splitRequest, request);
+  expect(reply).toMatch(/water my plants\b.*every 2 min/i);
+  acceptedPhoneReply(request.photonId, reply!);
+  return reply;
+}
+
+it("uses the second sentence as the cadence, leaving a clean reminder title", async () => {
+  expect(await splitReminder()).not.toContain("plants?");
+  expect(await poll(start + 2 * minute - 1)).toBe(0);
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(await poll(start + 4 * minute)).toBe(1);
+  expect(send.mock.calls.map(([body]) => body)).toEqual([
+    "Reminder · water my plants",
+    "Reminder · water my plants",
+  ]);
+});
+
+const shortReplies = [
+  shortRetraction,
+  "nvm",
+  "Actually nvm",
+  "Never mind",
+  "cancel it, thanks",
+  "scratch that",
+];
+
+it.each(shortReplies)("retracts the latest series for “%s”", async (text) => {
+  await splitReminder(stretch);
+  expect(await phone(text)).toMatch(/cancel/i);
+  expect(await web("My reminders")).not.toContain("water my plants");
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+it.each(shortReplies)("requires the exact receipt for “%s”", async (text) => {
+  await splitReminder();
+  update((db) => {
+    db.messages.at(-1)!.text += " Anything else?";
+  });
+  await phone(text);
+  expect(await poll(start + 2 * minute)).toBe(1);
+});
+
+it("resolves a watering paraphrase after the previous version’s clarification", async () => {
+  await splitReminder(stretch);
+  // Replay the old conversation without processing the retraction again.
+  acceptedPhoneReply(inbound(shortRetraction).photonId, oldQuestion);
+  expect(await phone(wateringAnswer)).toMatch(/cancel/i);
+  expect(await web("My reminders")).not.toContain("water my plants");
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+it.each([
+  "duplicate title",
+  "standalone answer",
+  "missing prompt",
+  "stale prompt",
+  "unrelated prompt",
+  "unrelated request",
+  "competing decision",
+])("never guesses a watering cancellation with %s", async (reason) => {
+  const duplicate = reason === "duplicate title";
+  await splitReminder(duplicate ? waterRequest : undefined);
+  if (reason !== "standalone answer") {
+    const request = inbound(
+      reason === "unrelated request" ? "Help" : shortRetraction,
+    );
+    if (reason !== "missing prompt")
+      acceptedPhoneReply(
+        request.photonId,
+        reason === "unrelated prompt" ? "Which appointment?" : oldQuestion,
+      );
+  }
+  if (reason === "stale prompt") vi.setSystemTime(start + 6 * minute);
+  if (reason === "competing decision")
+    update((db) => {
+      db.careDialog = {
+        id: "visit",
+        at: new Date().toISOString(),
+        stage: "slot",
+      };
+    });
+  const before = read().careDialog;
+  await phone(wateringAnswer);
+  expect(read().careDialog).toEqual(before);
+  const delivered = await poll(Math.max(Date.now(), start + 2 * minute));
+  expect(delivered).toBe(duplicate ? 2 : 1);
+});
+
+it("never retargets a reply to the receipt of an already canceled reminder", async () => {
+  await splitReminder();
+  const parentMessageId = read().messages.at(-1)!.providerId;
+  expect(parentMessageId).toBeTruthy();
+  expect(await phone("Cancel reminder 1")).toMatch(/cancel/i);
+  const latest = inbound(stretch);
+  acceptedPhoneReply(latest.photonId, (await chat(stretch, latest))!);
+  const text = "Cancel that reminder";
+  await chat(text, { ...inbound(text), parentMessageId });
+  expect(await web("My reminders")).toContain("stretch");
+  expect(await poll(start + 2 * minute + 10_000)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+it("preserves a one-time reminder when asked to cancel a recurring one", async () => {
+  config.photon.mock = false;
+  await phone("Remind me in 2 minutes to stretch");
+  await phone("Cancel my recurring reminder to stretch");
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+it("matches a watering paraphrase without canceling the more recent series", async () => {
+  config.photon.mock = false;
+  await phone(waterRequest);
+  await phone(stretch);
+  expect(await phone("Cancel that watering plants one")).toMatch(/cancel/i);
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+async function replyToCurrentReminderList(count: 1 | 2) {
+  const request = inbound(listQuestion);
+  const list = await chat(listQuestion, request);
+  expect(list).toContain("water my plants");
+  expect(list?.match(/^\d+\. /gm)).toHaveLength(count);
+  acceptedPhoneReply(request.photonId, list!);
+  const parentMessageId = read().messages.at(-1)!.providerId;
+  expect(parentMessageId).toBeTruthy();
+  const text = "Cancel it";
+  return chat(text, { ...inbound(text), parentMessageId });
+}
+
+it("asks which reminder when ‘Cancel it’ replies to a verified list of two", async () => {
+  await splitReminder(stretch);
+  const reply = await replyToCurrentReminderList(2);
+  expect(reply).toMatch(/reminder/i);
+  expect(reply).toMatch(/which|choose|what number/i);
+  expect(await poll(start + 2 * minute)).toBe(2);
+});
+
+it("cancels the sole reminder when ‘Cancel it’ replies to its verified list", async () => {
+  await splitReminder();
+  expect(await replyToCurrentReminderList(1)).toMatch(/cancel/i);
+  expect(await web("My reminders")).not.toContain("water my plants");
+  expect(await poll(start + 2 * minute)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("keeps the cancellation scope when a planner normalizes a numbered request", async () => {
+  await phone("Remind me in 2 minutes to stretch");
+  const text = "Cancel my recurring reminder 1";
+  await tool(text, inbound(text), "Cancel reminder 1");
+  expect(await poll(start + 2 * minute)).toBe(1);
+});
+
+it("accepts an activity as the answer to a verified list clarification", async () => {
+  await splitReminder(stretch);
+  const question = await replyToCurrentReminderList(2);
+  const previous = read().messages.at(-1)!;
+  acceptedPhoneReply(previous.id, question!);
+  expect(await phone(wateringAnswer)).toMatch(/canceled/);
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · stretch");
+});
+
+it("does not retarget a reply after the list lost an item", async () => {
+  await splitReminder(stretch);
+  const list = inbound(listQuestion);
+  acceptedPhoneReply(list.photonId, (await chat(listQuestion, list))!);
+  const parentMessageId = read().messages.at(-1)!.providerId;
+  await web("Cancel reminder 1");
+  const text = "Cancel it";
+  expect(await chat(text, { ...inbound(text), parentMessageId })).toMatch(
+    /haven’t changed/,
+  );
+  expect(await poll(start + 2 * minute)).toBe(1);
+  expect(send.mock.calls[0][0]).toBe("Reminder · water my plants");
+});
+
+it.each([
+  "Actually, don't cancel it",
+  "cancel it if possible",
+  "nvm and cancel my visit",
+  "what does nvm mean?",
+])("does not treat “%s” as a standalone retraction", async (text) => {
+  await splitReminder();
+  await phone(text);
+  expect(await poll(start + 2 * minute)).toBe(1);
+});

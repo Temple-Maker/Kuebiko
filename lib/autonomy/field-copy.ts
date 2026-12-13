@@ -8,7 +8,9 @@ import { config } from "../config";
 const controls = {
   text: '<input type="text" readonly>',
   email: '<input type="email" readonly>',
-  tel: '<input type="tel" autocomplete="off">',
+  // Only the local missing-phone rule is simulated. A passing field here
+  // provides no evidence about the clinic's server-side validation.
+  tel: '<input type="tel" required autocomplete="off">',
   textarea: "<textarea readonly></textarea>",
   checkbox: '<input type="checkbox" value="" disabled>',
 };
@@ -101,9 +103,21 @@ export async function applyReplica(digits: string): Promise<boolean> {
       await page.setContent(`<!doctype html>
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">
         <fieldset>${types.map((type) => controls[type]).join("")}</fieldset>`);
-      if (!(await matches(page, types, "")) || attemptedRequest) return false;
+      const missing = page.locator('input[type="tel"]:required:invalid');
+      const valid = page.locator('input[type="tel"]:required:valid');
+      if (
+        !(await matches(page, types, "")) ||
+        (await missing.count()) !== 1 ||
+        (await valid.count()) !== 0 ||
+        attemptedRequest
+      ) return false;
       await page.locator('input[type="tel"]').fill(digits);
-      return (await matches(page, types, digits)) && !attemptedRequest;
+      return (
+        (await matches(page, types, digits)) &&
+        (await missing.count()) === 0 &&
+        (await valid.count()) === 1 &&
+        !attemptedRequest
+      );
     } finally {
       await browser.close();
     }

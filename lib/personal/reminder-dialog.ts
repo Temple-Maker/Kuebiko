@@ -65,6 +65,15 @@ function activity(text: string) {
 
 function taskReply(reply: string) {
   const title = reply.replace(/^to /i, "");
+  // A bare request to use another tool isn't the missing activity. An
+  // explicit answer like “to check my calendar” still supplies a title.
+  if (
+    title === reply &&
+    /^(?:read|review|check(?: off)?|finish|drop|clear|get|close|return|do|sort|print) (?:my |our |the )?(?:(?:open|pending|upcoming|latest|last|next|new|unread) )?(?:tasks?|(?:task |to[ -]?do )?list|calendar|inbox|e-?mails?|messages?|contacts?|appointments?|bookings?|reservations?|follow[ -]?ups?)\b/i.test(
+      title,
+    )
+  )
+    return;
   if (
     !activity(title) ||
     /^(?:go ahead|book|email|text|pay|buy|purchase|order|add|complete|confirm|reply|forward|sign|authorize|remove|skip|disregard)\b/i.test(

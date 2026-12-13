@@ -101,6 +101,12 @@ function browserProbe(fault = "") {
     }),
     locator(selector: string) {
       if (selector === 'input[type="tel"]') return { fill };
+      const invalid = () => (!phone && fault !== "not initially missing") ||
+        fault === "still missing";
+      if (selector === 'input[type="tel"]:required:invalid')
+        return { count: async () => Number(invalid()) };
+      if (selector === 'input[type="tel"]:required:valid')
+        return { count: async () => Number(!invalid() && fault !== "constraint removed") };
       if (selector !== "fieldset > *") throw Error("Unexpected field");
       return {
         count: async () => types.length,
@@ -136,6 +142,7 @@ it("blocks requests before creating the fieldset and fills only the phone once",
   }));
   expect(page.route).toHaveBeenCalledWith("**/*", expect.any(Function));
   expect(page.route).toHaveBeenCalledBefore(page.setContent);
+  expect(page.setContent.mock.calls[0][0]).toContain('type="tel" required');
   expect(page.setContent.mock.calls[0][0]).not.toMatch(/<(?:form|button|script)|https?:|20255501/i);
   expect(fill).toHaveBeenCalledExactlyOnceWith(number);
   expect(browser.close).toHaveBeenCalledTimes(1);
@@ -144,10 +151,11 @@ it("blocks requests before creating the fieldset and fills only the phone once",
 it.each([
   "prefilled", "checked before", "read failure", "network", "wrong number",
   "text", "email", "textarea", "checkbox", "checked after",
+  "not initially missing", "still missing", "constraint removed",
 ])("fails closed and discards the replica on %s", async (fault) => {
   const { browser, fill, abort } = browserProbe(fault);
   expect(await applyReplica(number)).toBe(false);
-  const early = ["prefilled", "checked before", "read failure", "network"].includes(fault);
+  const early = ["prefilled", "checked before", "read failure", "network", "not initially missing"].includes(fault);
   expect(fill).toHaveBeenCalledTimes(early ? 0 : 1);
   if (fault === "network") expect(abort).toHaveBeenCalledTimes(1);
   expect(browser.close).toHaveBeenCalledTimes(1);

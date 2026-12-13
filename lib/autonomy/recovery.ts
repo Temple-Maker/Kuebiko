@@ -22,13 +22,39 @@ export function missingProvider(text: string) {
   );
 }
 
-export function unsupportedReceipt(reply: string, request: string) {
-  const prose = reply
+function plainReceipt(reply: string) {
+  return reply
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
     .replace(/[*_`]/g, "")
     .replace(/[’‘]/g, "'")
+    .replace(/to[-‐‑ ]do/gi, "todo")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// Conversation is never evidence of the current list, even when the
+// generated reply resembles a receipt or quotes an earlier task number.
+export function unsupportedListReceipt(reply: string, request: string) {
+  const prose = plainReceipt(reply);
+  const personal = /\b(?:tasks?|reminders?|todos?|my list)\b/i.test(
+    plainReceipt(request),
+  );
   return (
+    /\b(?:i|we)(?:'ve| have)? (?:just |already |now |successfully )*(?:saved|recorded|logged|added|checked off|marked (?:it|that|task)|cancel(?:l)?ed|deleted|removed|rescheduled|cleared|set (?:up )?(?:your|the|a) reminder)\b(?! \$)/i.test(prose) ||
+    /\b(?:is|are|was|were|it's|that's|they're|both|already|now|still|back|put|added|saved|kept) (?:both |all |now |already |still |back |safely )*(?:on|in|to) (?:your|the) (?:(?:task|todo|reminder) )?list\b/i.test(prose) ||
+    /\b(?:your (?:tasks?|reminders?|(?:(?:task|todo|reminder) )?list) (?:now |still )?(?:includes?|contains?|has|shows?|is empty|is clear|are clear)|(?:tasks?|reminders?) (?:#?\d+ )?(?:(?:is|are|was|were|has been|have been) )?(?:now |successfully |already )*(?:marked (?:as )?(?:done|complete)|done|complete[d]?|saved|added|set|scheduled|cancel(?:l)?ed|cleared|deleted|removed|rescheduled))\b/i.test(prose) ||
+    /\b(?:no|zero|you (?:have|have got)|you've got|you (?:don't|do not) have (?:any )?|i (?:don't|do not) see (?:any )?) *(?:(?:any|no|\d+|one|two|three|open|pending|scheduled|active|upcoming|saved|other|more|remaining|recurring) )*(?:tasks?|reminders?|todos?)\b/i.test(prose) ||
+    /^(?:saved(?! \$)|added|recorded|logged|checked off|(?:cancel(?:l)?ed|removed|deleted|scheduled|completed|set) (?:your |the |a )?(?:task|reminder)|(?:open |pending |upcoming |your )?(?:tasks|reminders)(?: ?[:—-]| 1[.)]))(?:\b|$| )/i.test(prose) ||
+    (personal &&
+      /^(?:done|all set|you(?:'re| are) (?:all set|caught up)|cancel(?:l)?ed|completed|removed|deleted|marked|cleared|set|nothing (?:pending|scheduled|left)|\d+[.)] )\b/i.test(prose))
+  );
+}
+
+export function unsupportedReceipt(reply: string, request: string) {
+  const prose = plainReceipt(reply);
+  return (
+    unsupportedListReceipt(reply, request) ||
     /\b(?:i(?:'ve| have)?|we(?:'ve| have)?) (?:just |successfully )?(?:booked|sent|scheduled|submitted|paid|emailed|purchased|reserved|ordered|added|set a reminder)\b/i.test(
       prose,
     ) ||

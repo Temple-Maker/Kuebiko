@@ -30,7 +30,8 @@ vi.mock(import("@/lib/autonomy/mail"), async (original) => ({
 }));
 vi.mock("@/lib/personal/research", () => ({ researchForAgent: vi.fn() }));
 vi.mock("@/lib/personal/machine", () => ({ handleMachineText: vi.fn() }));
-vi.mock("@/lib/personal/tasks", () => ({
+vi.mock(import("@/lib/personal/tasks"), async (original) => ({
+  ...(await original()),
   handleTaskTool: vi.fn(),
   handleScheduleTool: vi.fn(),
 }));

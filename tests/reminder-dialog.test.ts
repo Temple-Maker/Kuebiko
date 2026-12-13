@@ -7,6 +7,7 @@ import {
 
 const laundry = "Hey Florence, can you remind me to check the laundry?";
 const oven = "Can you remind me in 15 minutes?";
+const missingTitle = "Remind me in 15 minutes";
 const vet = "Could you remind me to call the vet tomorrow at 8?";
 const plants =
   "Hey Florence, could you remind me to water the plants every day?";
@@ -203,6 +204,12 @@ it.each([
   [laundry, "tomorrow 8 am", once("check the laundry", "tomorrow at 8 am")],
   [laundry, "at noon tomorrow", once("check the laundry", "tomorrow at noon")],
   [
+    missingTitle,
+    "check the laundry",
+    once("check the laundry", "in 15 minutes"),
+  ],
+  [missingTitle, "To read my tasks", once("read my tasks", "in 15 minutes")],
+  [
     "Could you remind me to do that in 15 minutes?",
     "Sort the mail.",
     once("Sort the mail", "in 15 minutes"),
@@ -277,6 +284,10 @@ it.each([
   [corrected, "12 hours"],
   [corrected, "12 minutes then every hour"],
   [oven, "Check my reminders"],
+  [missingTitle, "Read my tasks"],
+  [missingTitle, "Read my inbox"],
+  [missingTitle, "Check my calendar"],
+  [missingTitle, "Drop my tasks"],
   [oven, "to book a visit"],
   [oven, "to submit the form"],
   [oven, "to email someone"],
