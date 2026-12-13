@@ -1,5 +1,10 @@
 import { documentRequest } from "../artifacts/compose";
-import { draftContext, repeatDraft, fillDraftNames } from "./draft-context";
+import {
+  draftContext,
+  repeatDraft,
+  fillDraftNames,
+  writingReply,
+} from "./draft-context";
 import { locationContext, isLocationText } from "../personal/location";
 import { profileContext } from "../personal/profile";
 import { previewReservation } from "../personal/reservation";
@@ -449,28 +454,36 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   // request to see the draft gets the writing exchange and no action tools.
   if (writing) {
     try {
-      const draft = await think(writing.instruction, writing.input, []);
-      await metric(
-        "plan",
-        {
-          tool: "draft",
-          inputTokens: draft.usage.input_tokens,
-          outputTokens: draft.usage.output_tokens,
-        },
-        session,
-      );
-      const reply = draft.text.trim();
-      if (
-        !draft.call &&
-        reply &&
-        reply.length <= 1800 &&
-        !secret.test(reply) &&
-        !isLocationText(reply) &&
-        !/https?:|www\.|@|\b(?:i(?:['’]ve| have)? (?:sent|emailed|delivered|scheduled|saved)|(?:your |the )?(?:e-?mail|message) (?:was |has been )?(?:sent|delivered|scheduled))\b/i.test(
-          reply,
+      for (const instruction of [
+        writing.instruction,
+        writing.instruction +
+          " Give only a complete plain email with one Subject line, a named greeting, the body and a signature. Preserve all supplied names. Use [Name] and [Your Name] for missing names. Keep it under 1,000 characters.",
+      ]) {
+        const draft = await think(instruction, writing.input, []);
+        await metric(
+          "plan",
+          {
+            tool: "draft",
+            inputTokens: draft.usage.input_tokens,
+            outputTokens: draft.usage.output_tokens,
+          },
+          session,
+        );
+        const reply = draft.text.trim();
+        if (
+          draft.call ||
+          !reply ||
+          reply.length > 1800 ||
+          secret.test(reply) ||
+          isLocationText(reply) ||
+          /https?:|www\.|@|\b(?:i(?:['’]ve| have)? (?:sent|emailed|delivered|scheduled|saved)|(?:your |the )?(?:e-?mail|message) (?:was |has been )?(?:sent|delivered|scheduled))\b/i.test(
+            reply,
+          )
         )
-      )
-        return reply;
+          break;
+        const result = writingReply(writing.input, reply);
+        if (result && result.length <= 1800) return result;
+      }
     } catch {
       await metric("failure", { consulted: false }, session);
     }

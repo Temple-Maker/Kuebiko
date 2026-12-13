@@ -1,5 +1,5 @@
 import { cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
-import { requestAfterCourtesy } from "./request-language";
+import { reminderCancellationRequest, requestAfterCourtesy } from "./request-language";
 import { requestedList } from "./reminder-list";
 import { reminderOpening, reminderTime } from "./reminder-language";
 import {
@@ -76,7 +76,7 @@ const clarifyTime = "What should I remind you about, and how long from now?";
 const timedReminder =
   /^remind +me +in +([1-9]\d*) +(minute|hour|day)s? +to +(.+)$/i;
 const reminderRequest =
-  /^(?:(?:i (?:need|want|would like)|i'd like) to )?(?:(?:remind|ping|nudge|notify|alert) me|(?:set|send|give) (?:me )?(?:a |an )?(?:(?:recurring|repeating|daily|weekly|monthly|hourly) )?reminders?(?: for me)?|give me a heads[ -]up)\b/i;
+  /^(?:(?:i (?:need|want|would like)|i'd like) to )?(?:(?:remind|ping|nudge|notify|alert) me|(?:set(?: up)?|send|give) (?:me )?(?:a |an )?(?:(?:recurring|repeating|daily|weekly|monthly|hourly) )?reminders?(?: for me)?|give me a heads[ -]up)\b/i;
 const singleLine = (s: string) =>
   s.length > 0 && s.length <= 500 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(s);
 
@@ -115,6 +115,10 @@ export async function handleTaskText(
   const list = requestedList(text);
   if (list) return runTaskCommand(list, context, text);
   if (context.by === "photon" && context.photonId && !config.photon.mock) {
+    if (earlierItems.test(requestAfterCourtesy(text))) {
+      const history = earlierReminders(text, context);
+      if (history !== undefined) return history;
+    }
     const continuation = reminderTurn(text, context);
     if (continuation !== undefined) return continuation;
   }
@@ -268,7 +272,7 @@ function runTaskCommand(
             ? "Open tasks\n" + rows.join("\n")
             : "You’re caught up. No open tasks.";
         }
-        return reminderList(reminders, visible, owner);
+        return reminderList(reminders, visible, owner, phone);
       }
 
       if (finish) {
@@ -298,7 +302,8 @@ function runTaskCommand(
             const listed =
               turn &&
               (requestedList(turn.request.text) ?? intent(turn.request.text)) === "My reminders" &&
-              turn.reply.text === reminderList(reminders, visible, owner);
+              turn.reply.text === reminderList(reminders, visible, owner, true) &&
+              reminders.every(r => !visible(r) || r.createdAt <= Date.parse(turn.reply.at));
             if (
               !listed ||
               (referential &&
@@ -308,10 +313,9 @@ function runTaskCommand(
               if (
                 parent === undefined &&
                 context.parentMessageId === undefined &&
-                !db.messages
-                  .filter((m) => m.channel === "photon")
-                  .at(-2)
-                  ?.text.startsWith("Reminders\n")
+                !/^(?:Reminders|You have one reminder[.])\n/.test(
+                  db.messages.filter((m) => m.channel === "photon").at(-2)?.text ?? "",
+                )
               )
                 return;
               if (source) (db.personal.cancellations ??= []).push(source);
@@ -441,6 +445,7 @@ function reminderList(
   reminders: Reminder[],
   visible: (item: Item) => boolean,
   owner?: string,
+  phone = false,
 ) {
   const rows = reminders.flatMap((r, i) => {
     if (!visible(r) || (r.status !== "scheduled" && r.status !== "unconfirmed"))
@@ -454,9 +459,41 @@ function reminderList(
           : reminderTiming(r);
     return [`${i + 1}. ${r.text} · ${detail}`];
   });
+  // Storage numbers never get reassigned. A sole item needs no number,
+  // and renumbering it to 1 could point a later cancellation at another row.
+  if (phone && rows.length === 1)
+    return "You have one reminder.\n" + rows[0].replace(/^\d+\. /, "");
   return rows.length
     ? "Reminders\n" + rows.join("\n")
     : "You have no pending reminders.";
+}
+
+const earlierItems =
+  /^(?:what (?:were|are|happened to)|where are|show me) (?:the |my |those )?(?:others|(?:other|previous|past|earlier)(?: (?:one|two|three|four|five|\d+))?(?: (?:ones|items|reminders))?)(?: on (?:my|the) list)?[?!.]*$/i;
+
+// An "other items" question has no authority to change anything. Only use
+// the same person's recent, verified list. Don't search unrelated history.
+function earlierReminders(text: string, ctx: Context) {
+  const db: Ledger = read();
+  const owner = pairing(db);
+  const now = Date.now();
+  const sent = Date.parse(ctx.sentAt ?? "");
+  const turn = previousPhoneReply(db, ctx, sent, now);
+  if (!owner || !turn || !matchesInbound(db, text, ctx) || now - sent >= 300_000) return;
+  const reminders = db.personal?.reminders ?? [];
+  const visible = (r: Item) => !r.owner || r.owner === owner;
+  const earlier = reminders.filter(r => r.owner === owner && r.createdAt <= sent &&
+    (r.status === "accepted" || r.status === "expired" || r.status === "canceled"));
+  const summary = earlier.length
+    ? "Earlier reminders" + (earlier.length > 5 ? " (last five)" : "") + "\n" +
+      earlier.slice(-5).map(r => {
+        const state = r.status === "accepted" ? "Sent" : r.status === "canceled" ? "Canceled" : "Expired";
+        return "• " + state + " · " + r.text.slice(0, 160);
+      }).join("\n") + "\nNone of these are active."
+    : "There aren’t any earlier reminders on this phone.";
+  if (requestedList(turn.request.text) === "My reminders" &&
+      turn.reply.text === reminderList(reminders, visible, owner, true)) return summary;
+  if (earlierItems.test(requestAfterCourtesy(turn.request.text)) && turn.reply.text === summary) return summary;
 }
 
 function cancelChoices(
@@ -641,6 +678,7 @@ export function previousPhoneReply(
           db.personal?.reminders ?? [],
           (item) => !item.owner || item.owner === owner,
           owner,
+          true,
         ) ||
       !(
         asked.started <= asked.at &&
@@ -1274,10 +1312,10 @@ const titleKey = (value: string) =>
 function cancellation(
   raw: string,
 ): { number?: number; title?: string; recurring?: boolean } | undefined {
-  const text = phrasing(requestAfterCourtesy(raw));
+  const text = phrasing(reminderCancellationRequest(raw));
   if (!text) return;
   const request =
-    /^(?:actually,? )?(?:cancel|stop|remove|delete|drop|clear|get rid of|i no longer need|i don't need) (?:the |my |that |this )?(?:(recurring|repeating|one[- ]time) )?(.+)$/i.exec(
+    /^(?:cancel|stop(?: sending me)?|remove|delete|drop|clear|get rid of|i no longer need|i don't need) (?:the |my |that |this |those |these )?(?:(recurring|repeating|one[- ]time) )?(.+)$/i.exec(
       text,
     );
   if (!request) return;

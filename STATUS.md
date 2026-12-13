@@ -141,3 +141,9 @@ An old generic question intercepted an unrelated greeting. The reminder handler 
 An address supplied in a short sentence can complete the draft review. Calendar reads apply a clear weekday or time limit before picking the first three openings. Isolated tests covered a late afternoon slot after three morning options. No appointments or emails were sent.
 
 A separate handset message began with an acknowledgment that hid a complete scheduling request. No timer was created. Parsing now separates ordinary courtesies from the actual request while keeping the original signed text. Tests cover a two-minute series, cancellation, list questions and changes to follow-ups, plus conditions and quotes that must never create a timer.
+
+## 15:33 · Checking real follow-through
+
+An ordinary greeting and a repeating request worked on the paired phone. The provider confirmed the first alert. A cancellation with two introductory phrases was missed. After verifying the signed request and matching the only active series, the operator stopped it before the second alert. Provider history showed no second delivery. Automatic cancellation on that phrasing still needs an independent handset check.
+
+The phone list drops a lone record number. A follow-up about the other items can explain the same owner’s past reminders. Signed tests cover the first alert, retraction, list and history. An email check now distinguishes a proposed dinner plan from an offer to revise the prose. The writer checks for a usable draft before showing it, with one formatting retry and no sending tools. A live model reached a preview using fictional details and simulated delivery. Forecast comparisons can use up to two reads and preserve disagreement. Forecast sources were simulated.

@@ -239,7 +239,7 @@ it.each<[string, string, number]>([
   expect(new Set(send.mock.calls.map(([, id]) => id)).size).toBe(2);
 });
 
-it("shows the next occurrence under one stable number across tool and chat replays", async () => {
+it("keeps the same reminder across tool and chat replays without a misleading single-item index", async () => {
   const source = inbound(repeatRequest);
   await schedule(repeatRequest, source, proposal);
   expect(await web("My reminders")).toMatch(/1\. water my plants.*12:02/i);
@@ -247,7 +247,7 @@ it("shows the next occurrence under one stable number across tool and chat repla
   expect(await poll(start + 2 * minute)).toBe(1);
   await schedule(repeatRequest, source, proposal);
   const list = await phone("My reminders");
-  expect(list).toMatch(/1\. water my plants.*12:04/i);
+  expect(list).toMatch(/^You have one reminder\.\nwater my plants.*12:04/i);
   expect(list).toMatch(/every 2 min/i);
   expect(list?.match(/water my plants/g)).toHaveLength(1);
   await phone("Cancel reminder 1");
@@ -597,7 +597,7 @@ it("cancels only the selected reminder, even on a repeated command", async () =>
   await phone("Remind me in 10 minutes to check the mail");
   await phone("Cancel reminder 1");
   await phone("Cancel reminder 1");
-  expect(await phone("My reminders")).toMatch(/2.*check the mail/);
+  expect(await phone("My reminders")).toMatch(/^You have one reminder\.\ncheck the mail/);
   expect(await dispatch(send, start + 10 * minute)).toBe(1);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toContain("check the mail");
@@ -1152,7 +1152,8 @@ async function replyToCurrentReminderList(count: 1 | 2) {
   const request = inbound(listQuestion);
   const list = await chat(listQuestion, request);
   expect(list).toContain("water my plants");
-  expect(list?.match(/^\d+\. /gm)).toHaveLength(count);
+  if (count === 1) expect(list).toMatch(/^You have one reminder\.\nwater my plants/);
+  else expect(list?.match(/^\d+\. /gm)).toHaveLength(count);
   acceptedPhoneReply(request.photonId, list!);
   const parentMessageId = read().messages.at(-1)!.providerId;
   expect(parentMessageId).toBeTruthy();

@@ -255,3 +255,246 @@ it("keeps a named time window when checking evidence", async () => {
     evening.text,
   );
 });
+
+const alternative = "https://www.accuweather.com/Seattle";
+const compare = question + " Can you check a second source and compare?";
+const higher = report(
+  "Seattle has a 70% chance of rain tomorrow.",
+  alternative,
+);
+
+it("weighs a close decision on its own and keeps estimates tied to the original sources", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(report("Seattle has a 50% chance of rain tomorrow."))
+    .mockResolvedValueOnce(higher);
+  const reply = await converse(question, ctx);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup.mock.calls[1][0]).toMatch(
+    /Seattle tomorrow AccuWeather rain chance/,
+  );
+  expect(reply).toMatch(/differ by 20 percentage points/);
+  expect(reply).toMatch(/National Weather Service.*50%/);
+  expect(reply).toMatch(/AccuWeather.*70%/);
+  expect(reply).not.toMatch(/60%/);
+  expect(reply.split("\n").slice(-2)).toEqual([cite, alternative]);
+  expect(plan).toHaveBeenCalledTimes(1);
+});
+
+it("sticks to one credible estimate when the question is just a factual lookup", async () => {
+  const first = report("Seattle has a 50% chance of rain tomorrow.");
+  use("Seattle");
+  lookup.mockResolvedValueOnce(first);
+  expect(await converse("Will it rain in Seattle tomorrow?", ctx)).toBe(
+    first.text,
+  );
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a comparison and calendar day through the scheduled Seattle test clarification", async () => {
+  const original =
+    "Should I bring an umbrella on December 15, 2026? Compare two independent rain forecasts for the same period and tell me if they disagree.";
+  exchange(original, askCity);
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(
+      report("Seattle on December 15, 2026 has a 20% chance of rain."),
+    )
+    .mockResolvedValueOnce(
+      report(
+        "Seattle on December 15, 2026 has a 65% chance of rain.",
+        alternative,
+      ),
+    );
+  const reply = await converse("Seattle.", ctx);
+  expect(reply).toMatch(/45 percentage points/);
+  expect(reply).toMatch(/bring an umbrella/i);
+  expect(lookup.mock.calls.map(([q]) => q)).toEqual([
+    expect.stringMatching(/^Seattle December 15, 2026 local weather/),
+    expect.stringMatching(/^Seattle December 15, 2026 AccuWeather/),
+  ]);
+});
+
+it("seeks an official source after an uncertain commercial estimate", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(
+      report("Seattle may have showers tomorrow.", alternative),
+    )
+    .mockResolvedValueOnce(forecast);
+  const reply = await converse(question, ctx);
+  expect(lookup.mock.calls[1][0]).toMatch(/official weather service/);
+  expect(reply).toContain("may have showers");
+  expect(reply).toContain("30%");
+  expect(reply).not.toMatch(/percentage points|same chance/);
+});
+
+it("does not quote a user's competing number as evidence or send it to another provider", async () => {
+  use("Seattle");
+  lookup.mockResolvedValueOnce(forecast).mockResolvedValueOnce(higher);
+  const reply = await converse(
+    "My app says 90%. Will it rain in Seattle tomorrow?",
+    ctx,
+  );
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(reply).toMatch(/40 percentage points/);
+  expect(reply + JSON.stringify(lookup.mock.calls)).not.toMatch(/90|my app/i);
+});
+
+it("recognizes matching probabilities from distinct forecast publishers", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(forecast)
+    .mockResolvedValueOnce(
+      report("Seattle rain chance tomorrow is 30 percent.", alternative),
+    );
+  expect(await converse(compare, ctx)).toMatch(/same chance of rain/);
+});
+
+it("asks the second publisher about the narrower period supported by the first", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(
+      report("Seattle tomorrow afternoon has a 25% chance of rain."),
+    )
+    .mockResolvedValueOnce(
+      report(
+        "Seattle tomorrow afternoon has a 60% chance of rain.",
+        alternative,
+      ),
+    );
+  const reply = await converse(compare, ctx);
+  expect(lookup.mock.calls[1][0]).toMatch(
+    /Seattle tomorrow afternoon AccuWeather/,
+  );
+  expect(reply).toContain("35 percentage points");
+});
+
+it("recognizes opposing rain forecasts without inventing probabilities", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(report("Seattle tomorrow will stay dry."))
+    .mockResolvedValueOnce(
+      report("Rain is expected in Seattle tomorrow.", alternative),
+    );
+  const reply = await converse(compare, ctx);
+  expect(reply).toContain("forecasts disagree about rain");
+  expect(reply).not.toMatch(/%|percentage points/);
+});
+
+it("checks a conflicting forecast mentioned in passing without quoting the user in the lookup", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(report("Rain is expected in Seattle tomorrow."))
+    .mockResolvedValueOnce(
+      report("Seattle tomorrow will stay dry.", alternative),
+    );
+  const reply = await converse("My app says no rain. " + question, ctx);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(lookup.mock.calls)).not.toMatch(/app says|no rain/i);
+  expect(reply).toContain("forecasts disagree about rain");
+});
+
+it.each([
+  ["Only one search.", "50%"],
+  ["Only one source.", "55%"],
+  ["Just 1 lookup.", "48%"],
+  ["Don't compare sources.", "60%"],
+])(
+  "respects a one-source limit even on a close decision — %s",
+  async (limit, value) => {
+    use("Seattle");
+    lookup.mockResolvedValueOnce(
+      report("Seattle has a " + value + " chance of rain tomorrow."),
+    );
+    expect(await converse(question + " " + limit, ctx)).toContain(value);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  { status: "blocked" as const, text: "Quota reached." },
+  { status: "transient" as const, text: "Timeout." },
+  { status: "unverified" as const, text: "Unknown." },
+  report("Portland has a 70% chance of rain tomorrow.", alternative),
+  report("Seattle has a 70% chance of rain today.", alternative),
+  report("Seattle has a 70% chance of rain tomorrow.", "https://127.0.0.1/"),
+])(
+  "retains the first cited forecast when the second is unusable %#",
+  async (second) => {
+    use("Seattle");
+    lookup.mockResolvedValueOnce(forecast).mockResolvedValueOnce(second);
+    const reply = await converse(compare, ctx);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(reply).toContain("30%");
+    expect(reply).toContain("only one forecast");
+    expect(reply.endsWith(cite)).toBe(true);
+    expect(reply).not.toMatch(/70%|agree|percentage points|Portland/);
+  },
+);
+
+it("shares the lookup ceiling with recovery from a missing first result", async () => {
+  use("Seattle");
+  lookup
+    .mockRejectedValueOnce(Error("private network error"))
+    .mockResolvedValueOnce(higher);
+  const reply = await converse(compare, ctx);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(reply).toContain("only one forecast");
+  expect(reply).toContain("70%");
+  expect(reply).not.toContain("private");
+});
+
+it.each([
+  report(
+    "Seattle rain chance tomorrow is 70%.",
+    "https://www.weather.gov/seattle",
+  ),
+  report("Seattle rain chance tomorrow is 70%.", "https://www.noaa.gov/rain"),
+  report("The NWS gives Seattle a 70% chance of rain tomorrow.", alternative),
+  report("Seattle rain chance tomorrow is 70%.", alternative + "\n" + cite),
+])(
+  "does not count an overlapping publisher as a second opinion %#",
+  async (second) => {
+    use("Seattle");
+    lookup.mockResolvedValueOnce(forecast).mockResolvedValueOnce(second);
+    const reply = await converse(compare, ctx);
+    expect(reply).toMatch(/share a source/);
+    expect(reply).not.toMatch(/percentage points|same chance/);
+  },
+);
+
+it("checks an unfamiliar publisher without claiming it is independent", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(
+      report(
+        "Seattle has a 30% chance of rain tomorrow.",
+        "https://weather.gov.example.org/Seattle",
+      ),
+    )
+    .mockResolvedValueOnce(higher);
+  const reply = await converse(question, ctx);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(reply).toContain("couldn’t confirm");
+  expect(reply).not.toMatch(/National Weather Service|percentage points/);
+});
+
+it.each([
+  "Seattle tomorrow morning has a 70% chance of rain.",
+  "Seattle tomorrow has a 70% chance of rain after 6 pm.",
+  "Seattle tomorrow has a 30–70% chance of rain.",
+  "Seattle has rain tomorrow with 70% humidity.",
+  "Seattle tomorrow has a 70% chance of snow and rain.",
+  "Seattle tomorrow has a 70% chance of rain and 20% chance of hail.",
+  "Seattle has a 70% chance of rain today. Tomorrow looks dry.",
+  "Seattle tomorrow has a chance of rain, with 70% of the sky covered by clouds.",
+])("avoids comparing incompatible or ambiguous numbers — %s", async (text) => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(forecast)
+    .mockResolvedValueOnce(report(text, alternative));
+  const reply = await converse(compare, ctx);
+  expect(reply).toMatch(/couldn’t (?:match|compare)/);
+  expect(reply).not.toMatch(/percentage points|same chance/);
+});

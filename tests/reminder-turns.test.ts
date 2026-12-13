@@ -505,3 +505,46 @@ it("follows a new request after a social acknowledgment, without activating old 
   expect((await message("Thanks, could you cancel the reminders?")).text).toContain("I canceled");
   expect(timers().map(t => t.status)).toEqual(["canceled"]);
 });
+
+it("explains previous items after a list without turning a record number into a count", async () => {
+  await message("Remind me in 1 minute to stretch");
+  vi.setSystemTime(clock + 61_000);
+  await dispatchDueReminders(async () => true);
+  for (let n = 0; n < 2; n++) {
+    await message("Remind me every 2 minutes to water my plants");
+    await message("Cancel the reminder");
+  }
+  await message("Remind me every 2 minutes to water my plants");
+  const list = await message("What reminders do I have?");
+  expect(list.text).toContain("You have one reminder.");
+  expect(list.text).not.toContain("4.");
+  const before = timers();
+  const earlier = await message("What were the other three?");
+  expect(earlier.text).toContain("Sent · stretch");
+  expect(earlier.text.match(/Canceled · water my plants/g)).toHaveLength(2);
+  expect((await message("What were the other items on my list?")).text).toBe(earlier.text);
+  expect(timers()).toEqual(before);
+  expect(timers().map(r => r.status)).toEqual(["accepted","canceled","canceled","scheduled"]);
+});
+
+it("keeps an unrelated reply from opening reminder history", async () => {
+  await message("Remind me in 1 minute to check the mailbox");
+  await message("Cancel the reminder");
+  await message("What reminders do I have?");
+  const answer = await message("What were the others?", randomUUID());
+  expect(answer.text).not.toContain("check the mailbox");
+});
+
+it("handles a change of mind after the first alert without a planning call", async () => {
+  const created = await message("Can you set up a reminder to water my plants every 2 minutes?");
+  expect(created.text).toMatch(/water your plants every 2 minutes/);
+  const notify = vi.fn(async () => true);
+  vi.setSystemTime(clock + 127_000);
+  expect(await dispatchDueReminders(notify)).toBe(1);
+  vi.setSystemTime(clock + 145_000);
+  const stopped = await message("Actually, nevermind, can you cancel the reminder?");
+  expect(stopped.text).toMatch(/canceled.*water your plants/i);
+  expect(timers().map(r => r.status)).toEqual(["canceled"]);
+  expect(await dispatchDueReminders(notify, clock + 240_000)).toBe(0);
+  expect(notify).toHaveBeenCalledOnce();
+});

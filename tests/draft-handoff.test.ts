@@ -259,8 +259,10 @@ it("recovers a recent older draft when the assistant only acknowledged the name 
   update((db) => {
     db.messages.at(-1)!.text = "Nice to meet you, Alex.";
   });
-  olderReplies.push("Which updated email do you mean?");
-  expect((await ask(show)).text).toContain("Which updated email");
+  await ask(show);
+  update((db) => {
+    db.messages.at(-1)!.text = "Which updated email do you mean?";
+  });
 
   // Earlier writing turns provide content only. The handoff, review and
   // approval all have to be fresh, even when the draft itself is older.
@@ -390,5 +392,58 @@ it.each(["late", "wrong question", "different person", "altered", "unrelated"])(
     expect(prompts.some((p) => p.input.includes(to))).toBe(false);
     await phone(undefined, result.providerId);
     expect(submissions).toEqual([]);
+  },
+);
+
+it("repairs an incomplete email before showing it and keeps a conversational revision", async () => {
+  olderReplies.push(
+    "What happened?",
+    "Subject: Sorry" + "\n\nHi [Name],\nSorry.",
+    original,
+  );
+  const { root } = await firstDraft();
+  expect(prompts).toHaveLength(3);
+  expect(prompts[2].input).toEqual(prompts[1].input);
+  await ask(names, root.id);
+  const casual = revised.replace(
+    apology,
+    "Sorry I canceled dinner last week. I missed seeing you.",
+  );
+  olderReplies.push(casual);
+  expect((await ask("That sounds too formal.")).text).toBe(casual);
+  expect((await ask(show)).text).toBe(casual);
+  expect((await ask(handoff)).text).toBe(preview.replace(revised, casual));
+  expect(prompts).toHaveLength(4);
+  expect(prompts.every((p) => !p.tools.length && !p.input.includes(to))).toBe(
+    true,
+  );
+});
+
+it("stops after one format correction without sending anything", async () => {
+  await ask(request);
+  olderReplies.push("Got it.", "Sure, I can do that.");
+  expect((await ask(topic)).text).toContain("Nothing was sent");
+  expect(prompts).toHaveLength(3);
+  expect(submissions).toEqual([]);
+});
+
+it.each([
+  "I hope I can make it up to you.",
+  "I can make it next Thursday.",
+  "Would you like me to book another table?",
+  "Let me know if you want me to pick another night.",
+])(
+  "keeps ordinary dinner plans in the reviewed email: %s",
+  async (sentence) => {
+    const root = await ask(request);
+    const wording = apology + " " + sentence;
+    olderReplies.push(original.replace(apology, wording));
+    expect((await ask(topic, root.id)).text).toContain(sentence);
+    expect((await ask(names, root.id)).text).toBe(
+      revised.replace(apology, wording),
+    );
+    expect((await ask(show)).text).toBe(revised.replace(apology, wording));
+    expect((await ask(handoff)).text).toBe(preview.replace(apology, wording));
+    expect(prompts).toHaveLength(2);
   },
 );

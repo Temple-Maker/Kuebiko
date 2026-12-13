@@ -95,7 +95,7 @@ describe.each(["direct", "planner"])("%s reminder language", (route) => {
       expect(await poll(due)).toBe(1);
     }
     const list = await phone("My reminders");
-    expect(list).toMatch(/1\. stretch\b/);
+    expect(list).toMatch(/^You have one reminder\.\nstretch\b/);
     expect(list).toMatch(label);
     expect(list).not.toMatch(/\blike\b/i);
     expect(await phone("Cancel reminder 1")).toMatch(/cancel/i);

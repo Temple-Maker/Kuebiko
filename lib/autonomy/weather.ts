@@ -3,6 +3,16 @@ import { researchForAgent } from "../personal/research";
 import { capability, type Turn } from "./model";
 import { ReadAttempts, unsupportedReceipt } from "./recovery";
 import { safeWebUrl } from "./urls";
+import {
+  compareForecasts,
+  comparisonRequested,
+  needsAnother,
+  observation,
+  oneForecast,
+  otherService,
+  reportedWindow,
+  singleSource,
+} from "./weather-evidence";
 
 export const weatherTool = capability(
   "weather",
@@ -20,7 +30,7 @@ export const noForecast =
 const conditions =
   /\b(?:rain(?:s|y|ing|fall)?|drizzl(?:e|ing)|showers?|precipitation|thunderstorms?|storms?|stormy|snow(?:y|ing|fall)?|hail|windy|sunny|cloudy|overcast|foggy|humid|freezing|dry skies|clear skies)\b/i;
 const weather =
-  /\b(?:weather|forecast|umbrella|raincoat|rain jacket|temperature|how (?:hot|cold|warm|windy)|stay dry)\b/i;
+  /\b(?:weather|forecasts?|umbrella|raincoat|rain jacket|temperature|how (?:hot|cold|warm|windy)|stay dry)\b/i;
 const noSearch =
   /\b(?:(?:do not|don['’]t|never|without) (?:\w+ )?(?:look(?:ing)?|check(?:ing)?|search(?:ing)?|brows(?:e|ing)|research(?:ing)?|us(?:e|ing))|no (?:web|search|lookup|browsing))\b/i;
 
@@ -46,6 +56,7 @@ function forecastQuestion(text: string) {
       text,
     );
   return (
+    comparisonRequested(text) ||
     /^(?:the )?(?:weather|forecast|temperature)\b/i.test(text) ||
     /\b(?:will it|is it|is there|any chance|chance of|how (?:cold|hot|warm|windy)|what['’]s|what is|check|look up|should (?:we|i)|do (?:we|i) need|will (?:we|i) need|can (?:i|we) leave)\b/i.test(
       text,
@@ -147,7 +158,16 @@ function windowFor(request: string) {
     /\b(now|currently|current|right now|is it raining|is it snowing)\b/i.test(
       request,
     );
-  const rest = request.replace(day ?? "", "").replace(part ?? "", "");
+  // A quoted probability or a requested source count is not a clock time.
+  // Only the matched date and time can become part of the public question.
+  const rest = request
+    .replace(day ?? "", "")
+    .replace(part ?? "", "")
+    .replace(/\b(?:100|[1-9]?\d)\s*(?:%|percent\b)/gi, "")
+    .replace(
+      /\b[12] (?:(?:independent|weather) )?(?:sources?|forecasts?|search(?:es)?|lookups?)\b/gi,
+      "",
+    );
   if (
     (dates?.length ?? 0) > 1 ||
     (times?.length ?? 0) > 1 ||
@@ -183,10 +203,33 @@ export async function checkWeather(
   const period = [when, part].filter(Boolean).join(" ");
   const rain = /\b(?:umbrella|rain\w*|showers?|precipitation)\b/i.test(request);
   const topic = rain ? "rain chance" : "conditions and temperature";
-  for (const source of ["local weather", "official weather service"]) {
-    const query = [place, period, source, topic, "include city and day"].join(
-      " ",
-    );
+  const intent = request === text ? request : request + " " + text;
+  const compare = comparisonRequested(intent);
+  let first: ReturnType<typeof observation> | undefined;
+  // Recovery and corroboration share the same two reads. Keep the first
+  // useful observation even when the next read fails or exhausts the quota.
+  for (let n = 0; n < 2 && !attempts.done; n++) {
+    const source = first
+      ? otherService(first)
+      : n
+        ? "official weather service"
+        : "local weather";
+    const query = [
+      place,
+      first && !part
+        ? (period + " " + reportedWindow(first.fact)).trim()
+        : period,
+      source,
+      topic,
+      "include city and day",
+      compare || first
+        ? "one original forecast with exact date and local period" +
+          (rain ? " and percent" : "")
+        : "",
+    ]
+      .join(" ")
+      .trim();
+    let accepted: ReturnType<typeof observation> | undefined;
     let blocked = false;
     const result = await attempts.run("research", query, async () => {
       const found = await researchForAgent(query, "verify");
@@ -216,14 +259,20 @@ export async function checkWeather(
               fact,
             )
           : conditions.test(fact) || /\d\s*(?:°|degrees)/i.test(fact))
-      )
+      ) {
+        accepted = observation(fact, links);
         return found;
+      }
       return { status: "unverified", text: noForecast };
     });
-    // Return the observation itself. A rephrasing can change a probability,
-    // drop a qualification or turn a failed lookup into a weather claim.
-    if (attempts.best || blocked) return result;
-    if (attempts.done) break;
+    if (accepted) {
+      if (first) return compareForecasts(first, accepted, intent);
+      if (!needsAnother(intent, accepted))
+        return compare ? oneForecast(accepted) : result;
+      first = accepted;
+    }
+    if (blocked) return first ? oneForecast(first) : result;
+    if (singleSource(intent)) break;
   }
-  return noForecast;
+  return first ? oneForecast(first) : noForecast;
 }
