@@ -28,7 +28,7 @@ The mailbox file lives at `DATA_DIR/mailbox.json`. It contains test messages, a 
 
 1. Use a separate test workspace with one dedicated address on its [managed Primitive subdomain](https://docs.primitive.dev/docs/quickstart). Do not forward real mail to it.
 2. Subscribe its webhook endpoint to `email.received` at the running app’s public HTTPS address plus `/api/primitive/webhook`. Set `PRIMITIVE_WEBHOOK_SECRET` to the complete signing secret for that endpoint, including its prefix if present. The route checks the [signature over the raw request](https://docs.primitive.dev/docs/signature-verification) before reading JSON. The timestamp must be within five minutes.
-3. Supply `PRIMITIVE_API_KEY`, `PRIMITIVE_FROM` and `PRIMITIVE_WEBHOOK_SECRET` through the app’s private environment. Use the full address for `PRIMITIVE_FROM`. Turn off `PRIMITIVE_MOCK` and restart the server. A key without a valid managed address or webhook secret leaves sending disabled.
+3. In the same test workspace open [Settings → Credentials → API keys](https://www.primitive.dev/app/settings/credentials?filter=api-keys) and create a test key. Supply `PRIMITIVE_API_KEY`, `PRIMITIVE_FROM` and `PRIMITIVE_WEBHOOK_SECRET` through the app’s private environment. Use the full address for `PRIMITIVE_FROM`. Turn off `PRIMITIVE_MOCK` and restart the server. A key without a valid managed address or webhook secret leaves sending disabled.
 4. Review a fresh draft. Confirm that the label says **Primitive** and the displayed address is the dedicated inbox before using the confirmation text. The adapter sets both sender and recipient from this one setting. It ignores `NOTIFY_EMAIL` and cannot use an address from chat, a message, or a reply header.
 5. Check both “email status” and the inbox. The [send endpoint](https://docs.primitive.dev/docs/sending) accepts a per-draft idempotency key and a bounded wait for the delivery result. An accepted submission can still be pending. A timeout or interrupted send can have an unknown result. Check the test workspace before creating a replacement. Florence consumes the draft before dispatch and never resends it automatically.
 
@@ -53,6 +53,16 @@ The checker reads `db.json` and `mailbox.json` locally. It contacts no service, 
 | Other nonzero statuses | The checker lacks a readable, unambiguous submission and chat record. Confirm the pilot’s data directory and submission status. |
 
 Signature verification happens at webhook intake. The stored records omit the original signed bytes, so the checker cannot independently recheck the signature. A match in a fixture run only demonstrates the simulated flow. Use the managed pilot’s own directory for live evidence. Primitive can authenticate self-mail using its [managed sender verdict](https://docs.primitive.dev/docs/webhook-payload) even when DMARC alone does not pass.
+
+### Mac shortcut for the separate API key
+
+After the address and signing secret are present in the ignored `.env`, open [Set Test Email Key.command](Set%20Test%20Email%20Key.command) in Finder or run the following from the checkout. Paste the `prim_` key only at its hidden prompt and press Return. Do not paste a script header into an interactive shell.
+
+```sh
+bash 'Set Test Email Key.command'
+```
+
+The shortcut refuses to replace a nonempty entry. It writes the file with owner-only permissions and makes no network requests. Restart the app after configuration. Run `npm run doctor` and check that the delivery label in chat says Primitive. A configured key alone cannot verify the route. Use an endpoint-specific secret where possible and check the webhook rules allow the managed address to receive its own mail. The adapter checks the [authenticated sender verdict](https://docs.primitive.dev/docs/webhook-payload), including Primitive’s own proof for managed senders.
 
 ## Verify without external delivery
 
