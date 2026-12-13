@@ -15,7 +15,7 @@ export function directory() {
       domain: "brightsteps.example",
       url: new URL("/portal", config.appUrl).href,
       vault: "bright-steps-demo",
-      match: /\b(therapy|speech|bright steps|copay|duplicate|maya)\b/i,
+      match: /\b(therapy|speech|bright steps|copay|duplicate)\b/i,
     },
     {
       id: "electric",

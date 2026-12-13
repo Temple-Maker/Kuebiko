@@ -12,9 +12,10 @@ type ViewRun = Pick<
   | "startedAt"
   | "viewerUrl"
   | "mode"
+  | "modelUsd"
   | "choreId"
   | "receipt"
-> & { events: string[]; current: boolean };
+> & { events: string[]; current: boolean; eventCount: number };
 type State = {
   approvalId?: string;
   family?: Family;
@@ -134,6 +135,11 @@ function Activity({ runs, lessons }: { runs: ViewRun[]; lessons: string[] }) {
             {r.status.replace("_", " ")}
           </small>
           <h3>{r.summary || r.error || r.choreId.replaceAll("-", " ")}</h3>
+          <p className="metrics">
+            {r.eventCount} recorded events
+            {r.modelUsd != null &&
+              " · $" + r.modelUsd.toFixed(5) + " estimated model cost"}
+          </p>
           <details open={i === 0}>
             <summary>Review {r.events.length} steps</summary>
             <ol>
@@ -306,6 +312,21 @@ export default function Home() {
                           See steps ↗
                         </button>
                       )}
+                      {m.direction === "out" &&
+                        m.text.includes(" Steps https://app.traceroot.ai/") && (
+                          <a
+                            href={
+                              "https://app.traceroot.ai/" +
+                              m.text.split(
+                                " Steps https://app.traceroot.ai/",
+                              )[1]
+                            }
+                            rel="noreferrer"
+                            target="_blank"
+                          >
+                            Open traceroot ↗
+                          </a>
+                        )}
                       {m.failed && <small>Phone delivery failed</small>}
                     </div>
                   </div>

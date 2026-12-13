@@ -22,6 +22,7 @@ export async function GET() {
             choreId,
             receipt,
             mode,
+            modelUsd,
             steps,
             viewerUrl,
           }) => ({
@@ -36,6 +37,8 @@ export async function GET() {
             choreId,
             receipt,
             mode,
+            modelUsd,
+            eventCount: steps.length,
             viewerUrl:
               status === "running" || status === "waiting_approval"
                 ? viewerUrl

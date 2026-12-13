@@ -460,3 +460,16 @@ li {
     padding-bottom: 24px;
   }
 }
+
+.metrics {
+  font-size: 14px;
+  color: var(--muted);
+}
+.message a,
+.message button {
+  font-size: 14px;
+  display: block;
+  padding: 4px 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

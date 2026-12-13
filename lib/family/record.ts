@@ -149,13 +149,52 @@ export async function ingest(mail: Mail, user = "me", announce = true) {
       if (previous) family.history.push(previous);
       family.facts[key] = fact;
       if (["copay", "duplicate", "speech", "refill", "iep"].includes(key))
-        changes.push(fact.text);
+        changes.push(brief(fact));
     }
     return changes;
   });
   if (announce) for (const text of notices) await notify(text);
   return notices;
 }
+// Use only amounts and dates extracted from the cited message. No deadline
+// or amount is implied by the wording of a question.
+function brief(fact: Fact) {
+  const date =
+    /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} at \d{1,2}:\d{2} [AP]M Pacific/i.exec(
+      fact.text,
+    )?.[0];
+  const deadline =
+    /(?:due|by(?: \w+,)?) ((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2})\b/i.exec(
+      fact.text,
+    )?.[1];
+  if (fact.key === "copay" && deadline && Number.isFinite(fact.amountUsd))
+    return (
+      "One $" + fact.amountUsd!.toFixed(2) + " copay is due " + deadline + "."
+    );
+  if (
+    fact.key === "duplicate" &&
+    /BS-105 repeats .*BS-104\. Possible duplicate/i.test(fact.text)
+  )
+    return "I left BS-105 out because it looks like the same visit.";
+  if (fact.key === "speech" && date)
+    return (
+      "Speech therapy " +
+      (/moved to/i.test(fact.text) ? "moved to " : "is ") +
+      date +
+      "."
+    );
+  if (fact.key === "iep" && date)
+    return (
+      "The IEP meeting is " +
+      date +
+      (/ in Room \d+/.exec(fact.text)?.[0] || "") +
+      "."
+    );
+  if (fact.key === "refill" && deadline)
+    return "Pick up the refill by " + deadline + ".";
+  return fact.text;
+}
+
 export function answer(question: string, user = "me"): string | undefined {
   const db = read(),
     record = db.families[user];
@@ -210,7 +249,7 @@ export function answer(question: string, user = "me"): string | undefined {
         receipt.ref +
         "."
       );
-    return f.text + " (" + from + ", " + date + ")";
+    return brief(f) + " (" + from + ", " + date + ")";
   });
   return (
     lines.filter(Boolean).join(" ") ||
