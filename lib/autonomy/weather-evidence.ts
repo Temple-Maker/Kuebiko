@@ -128,6 +128,26 @@ export function needsAnother(request: string, report: Report) {
     : chance >= 40 && chance <= 60;
 }
 
+const months =
+  "January February March April May June July August September October November December".split(" ");
+const monthNames = new Map<string, string>([["sept", "September"]]);
+for (const name of months) {
+  monthNames.set(name.toLowerCase(), name);
+  monthNames.set(name.slice(0, 3).toLowerCase(), name);
+}
+
+// Compare calendar words without converting a local forecast to a timestamp.
+// Leave the cited prose, year and time of day intact.
+export function expandForecastDates(text: string) {
+  return text.replace(
+    /\b([a-z]{3,9})\.? +(0?[1-9]|[12]\d|3[01])\b/gi,
+    (raw, name: string, day: string) => {
+      const month = monthNames.get(name.toLowerCase());
+      return month ? month + " " + Number(day) : raw;
+    },
+  );
+}
+
 const weekday = /(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)/;
 const monthDate =
   /(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}/;
@@ -138,7 +158,8 @@ const days = new RegExp(
 
 function period(fact: string) {
   // A single percentage can belong to the wrong day in a multi-day summary.
-  if (new Set(fact.toLowerCase().match(days)).size > 1) return;
+  const dates = expandForecastDates(fact).toLowerCase().match(days);
+  if (new Set(dates).size > 1) return;
   const times = fact
     .toLowerCase()
     .match(

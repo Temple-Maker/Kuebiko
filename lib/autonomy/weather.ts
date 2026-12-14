@@ -7,6 +7,7 @@ import { safeWebUrl } from "./urls";
 import {
   compareForecasts,
   comparisonRequested,
+  expandForecastDates,
   needsAnother,
   observation,
   oneForecast,
@@ -99,7 +100,11 @@ function message(history: Turn[], index: number, role: "user" | "assistant") {
 function dayReply(text: string, history: Turn[]) {
   if (message(history, -1, "assistant") !== askDay) return;
   const window = windowFor(text);
-  if (!window || words(text) !== words([window.when, window.part].filter(Boolean).join(" ")))
+  if (
+    !window ||
+    words(expandForecastDates(text)) !==
+      words([window.when, window.part].filter(Boolean).join(" "))
+  )
     return;
   const prior = message(history, -2, "user");
   if (forecastQuestion(prior)) return { request: prior, location: prior, window };
@@ -183,8 +188,9 @@ function words(text: string) {
 }
 
 function windowFor(request: string) {
+  request = expandForecastDates(request);
   const dates = request.match(
-    /\b(?:tomorrow|tonight|today|(?:this |next )?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|weekend)|(?:january|february|march|april|may|june|july|august|september|october|november|december) (?:[12]?\d|3[01])(?:,? 20\d\d)?)\b/gi,
+    /\b(?:tomorrow|tonight|today|(?:this |next )?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|weekend)|(?:january|february|march|april|may|june|july|august|september|october|november|december) (?:0?[1-9]|[12]\d|3[01])(?:,? 20\d\d)?)\b/gi,
   );
   const times = request.match(
     /\b(?:morning|afternoon|evening|night|noon|midnight|(?:1[0-2]|[1-9]) ?[ap]m)\b/gi,
@@ -289,7 +295,7 @@ export async function checkWeather(
         match.includes(words(place)) &&
         (when === "now"
           ? /\b(?:now|currently|current)\b/i.test(fact)
-          : match.includes(words(when))) &&
+          : words(expandForecastDates(fact)).includes(words(when))) &&
         (!part || match.includes(words(part))) &&
         !/\b(?:unknown|unavailable|unverified|typically|usually|average|yesterday|historical|climate|no (?:data|forecast|information)|could not|couldn['’]t|not (?:found|available|verified))\b/i.test(
           fact,

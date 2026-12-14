@@ -197,3 +197,9 @@ GPT-6.3 Astra is the runtime default for chat, planning, public research, docume
 Task completion by title now guards against replay and reused titles. Mail verification checks the exact provider ID when available. Unattributed quotes cannot support a conclusion. A quote assigned to the wrong reprint can trigger a new lookup under the original read limit. The reprint regression passed offline. A fresh local smol VM returned the six expected statistics.
 
 Both builds passed TypeScript and production compilation. Public tests passed 3,711 of 3,711 across 108 suites. The private integration passed 4,157 of 4,157 across 116 suites. The build still warns about broad filesystem tracing in the rehearsal helper and private integration. Public source excludes private account integrations and service configuration. Next checks include live reprint recovery, broader form support and repeatable private startup after reboot.
+
+## 14 December 2026, 00:16 Pacific · Forecast date matching
+
+The isolated Seattle trial received one cited forecast but rejected its abbreviated month after the other lookup returned no usable evidence. The original live comparison failed. The offline regression now recognizes equivalent English dates in questions, clarifications and reports, preserves the citation and states that only one forecast was verified. Tests cover different dates, missing or incorrect requested years, and mixed forecast periods.
+
+All 3,720 tests across 108 suites and TypeScript passed in a clean copy. No additional search or phone traffic was used. The live two-source comparison is still unverified. The phone services were stopped when checked and stayed stopped.

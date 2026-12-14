@@ -390,6 +390,57 @@ it("keeps a comparison and calendar day through the scheduled Seattle test clari
   ]);
 });
 
+it("keeps the one cited Seattle forecast after a missing citation and a short month", async () => {
+  const request =
+    "Should I bring an umbrella on December 15, 2026? Compare two independent rain forecasts for the same period and tell me if they disagree.";
+  exchange(request, askCity);
+  use("Seattle");
+  const fact = "Seattle on Dec 15, 2026 has a 5% chance of rain.";
+  lookup
+    .mockResolvedValueOnce({ status: "unverified", text: "No citation." })
+    .mockResolvedValueOnce(report(fact));
+  const reply = await converse("Seattle.", ctx);
+  expect(reply).toContain(fact);
+  expect(reply).toContain("only one forecast");
+  expect(reply).toContain(cite);
+  expect(reply).not.toMatch(/percentage points|forecasts disagree/);
+  expect(lookup).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["Dec. 15, 2026", "December 15, 2026"],
+  ["September 9", "Sept. 09"],
+  ["Jan 8", "JANUARY 8"],
+])("accepts equivalent dates in a day clarification for %s", async (date, printed) => {
+  exchange("Will it rain in Seattle on Friday or Saturday?", askDay);
+  use("Seattle");
+  const result = report(`Seattle on ${printed} has a 5% chance of rain.`);
+  lookup.mockResolvedValueOnce(result);
+  expect(await converse(date, ctx)).toBe(result.text);
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+it.each(["Dec 1, 2026", "Dec 15, 2025", "Dec 15", "Nov 15, 2026"])(
+  "does not use %s for a different explicit date",
+  async (printed) => {
+    use("Seattle");
+    lookup.mockResolvedValue(report(`Seattle on ${printed} has a 5% chance of rain.`));
+    expect(await converse("Will it rain in Seattle on December 15, 2026?", ctx)).toBe(noForecast);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("does not compute a difference from multiple abbreviated dates", async () => {
+  use("Seattle");
+  lookup
+    .mockResolvedValueOnce(report("Seattle Dec 15, 2026 dry. Dec 16, 2026 has a 75% chance of rain."))
+    .mockResolvedValueOnce(report("Seattle on December 15, 2026 has a 5% chance of rain.", alternative));
+  const reply = await converse("Compare two Seattle rain forecasts for December 15, 2026.", ctx);
+  expect(reply).not.toMatch(/percentage points|forecasts disagree/);
+  expect(reply).toContain("5%");
+  expect(lookup).toHaveBeenCalledTimes(2);
+});
+
 it("seeks an official source after an uncertain commercial estimate", async () => {
   use("Seattle");
   lookup
