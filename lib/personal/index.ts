@@ -1,5 +1,4 @@
-import { handleProviderDirectory } from "./provider-directory";
-import { handleLocationText, locationContext } from "./location";
+import { handleLocationText } from "./location";
 import { handleProfileText } from "./profile";
 import { handleNudgeText } from "./proactive";
 import { handleCallbackUpdate } from "./followups";
@@ -29,8 +28,6 @@ export async function personal(text: string, ctx: Context) {
   if (callback !== undefined) return callback;
   const place = handleLocationText(text, ctx);
   if (place !== undefined) return place;
-  const provider = await handleProviderDirectory(text, ctx);
-  if (provider !== undefined) return provider;
   const profile = handleProfileText(text, ctx) ?? handleNudgeText(text, ctx);
   if (profile !== undefined) return profile;
   const task = await handleTaskText(text, ctx);
@@ -59,10 +56,7 @@ export async function personal(text: string, ctx: Context) {
     () => handleReservationText(text, ctx),
     () => handleCalendarText(text),
     () => handleMachineText(text),
-    () =>
-      process.env.KUEBIKO_AUTONOMY === "1" && locationContext(text, ctx)
-        ? undefined
-        : handleResearchText(text),
+    () => handleResearchText(text, !!(process.env.KUEBIKO_AUTONOMY === "1" && process.env.OPENAI_API_KEY)),
     () => handleAvailabilityText(text, ctx),
   ]) {
     const value = await action();

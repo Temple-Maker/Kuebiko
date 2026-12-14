@@ -141,25 +141,45 @@ const rehearsalGate = z.strictObject({
   messageHash: receiptHash,
 });
 
-async function practiceLike(payload: unknown, dir: string, webhook: string) {
+async function practiceLike(
+  payload: unknown,
+  dir: string,
+  webhook: string,
+  attempt: "original" | "fresh",
+) {
   const load = (name: string) =>
     fs.readFileSync(path.join(dir, name + ".json"), "utf8");
+  const exists = (name: string) => fs.existsSync(path.join(dir, name + ".json"));
   const event = reactionEnvelope.safeParse(payload).data;
-  if (
-    !event ||
-    !webhook ||
-    !fs.existsSync(path.join(dir, "practice-gate.json"))
-  )
-    return;
-  const raw = ["target", "claim", "outcome", "question", "practice-gate"].map(
-    load,
-  );
-  const [initial, record, observed, asked, armed] = raw.map((s) =>
+  if (!event || !webhook || !exists("practice-gate")) return;
+  const fresh = attempt === "fresh";
+  const claimName = fresh ? "practice-claim-2" : "practice-claim";
+  const resultName = fresh ? "practice-result-2" : "practice-result";
+  const names = ["target", "claim", "outcome", "question", "practice-gate"];
+  if (fresh) names.push("practice-gate-2");
+  const raw = names.map(load);
+  const [initial, record, observed, asked, armed, renewed] = raw.map((s) =>
     JSON.parse(s),
   );
   const t = target.parse(initial),
-    g = rehearsalGate.parse(armed);
+    first = rehearsalGate.parse(armed),
+    g = fresh ? rehearsalGate.parse(renewed) : first;
   const { object: m } = event.data;
+  // A fresh invitation can use the verified correction only if the original
+  // invitation expired unused. Never extend or rewrite its authorization.
+  const unused = () => !exists("practice-claim") && !exists("practice-result");
+  if (
+    fresh &&
+    (g.owner !== first.owner ||
+      g.targetHash !== first.targetHash ||
+      g.messageHash !== first.messageHash ||
+      g.parent === first.parent ||
+      g.start <= first.expires ||
+      g.expires <= g.start ||
+      g.expires - g.start > 20 * 60_000 ||
+      !unused())
+  )
+    return;
   const binding = {
     ...t,
     parent: g.parent,
@@ -169,12 +189,17 @@ async function practiceLike(payload: unknown, dir: string, webhook: string) {
   if (
     !t.askAfterCorrection ||
     !t.expectedSuffix ||
-    g.owner !== t.owner ||
-    g.targetHash !== sha(raw[0]) ||
-    g.parent !== asked.providerId ||
-    g.parent === t.parent ||
-    t.retired?.includes(g.parent) ||
+    first.owner !== t.owner ||
+    first.targetHash !== sha(raw[0]) ||
+    first.parent !== asked.providerId ||
+    [first.parent, g.parent].some(
+      (parent) =>
+        parent === t.parent ||
+        t.retired?.includes(parent) ||
+        sha(parent) === g.messageHash,
+    ) ||
     m.id === t.parent ||
+    m.id === first.parent ||
     !receiptHash.safeParse(record.webhookHash).success ||
     [record, observed, asked].some(
       (row) => row.messageHash !== g.messageHash,
@@ -185,13 +210,15 @@ async function practiceLike(payload: unknown, dir: string, webhook: string) {
       t.createdAt < record.at &&
       record.at <= observed.at &&
       observed.at <= asked.at &&
-      asked.at <= g.start &&
-      g.start < g.expires &&
-      g.expires <= t.expiresAt
+      asked.at <= first.start &&
+      first.start < first.expires &&
+      first.expires <= t.expiresAt &&
+      t.expiresAt <= t.createdAt + 3_600_000
     ) ||
     sha(m.id) === g.messageHash ||
     sha(webhook) === record.webhookHash ||
-    fs.existsSync(path.join(dir, "practice-result.json")) ||
+    exists(claimName) ||
+    exists(resultName) ||
     !eligible(binding, event.data)
   )
     return;
@@ -201,12 +228,12 @@ async function practiceLike(payload: unknown, dir: string, webhook: string) {
     questionHash: sha(g.parent),
   };
   const claim = JSON.stringify({ ...marker, at: Date.now() });
-  publish(dir, "practice-claim.json", claim);
+  publish(dir, claimName + ".json", claim);
   const current = () =>
-    load("practice-claim") === claim &&
-    ["target", "claim", "outcome", "question", "practice-gate"].every(
-      (name, i) => load(name) === raw[i],
-    ) &&
+    load(claimName) === claim &&
+    !exists(resultName) &&
+    (!fresh || unused()) &&
+    names.every((name, i) => load(name) === raw[i]) &&
     eligible(binding, event.data);
   const { simulateOnce } = await import("../autonomy/practice-submit");
   if (!current()) return;
@@ -214,7 +241,7 @@ async function practiceLike(payload: unknown, dir: string, webhook: string) {
   if (current())
     publish(
       dir,
-      "practice-result.json",
+      resultName + ".json",
       JSON.stringify({
         ...marker,
         at: Date.now(),
@@ -238,6 +265,21 @@ export async function consumeRehearsal(
   const file = path.join(dir, "target.json");
   let raw: string;
   try {
+    // Keep even late, duplicate and non-reaction replies to this exact
+    // question out of ordinary chat, including if the old records are gone.
+    const freshGate = path.join(dir, "practice-gate-2.json");
+    if (
+      fs.existsSync(freshGate) &&
+      JSON.parse(fs.readFileSync(freshGate, "utf8"))?.parent === parent
+    ) {
+      if (verifiedWebhookId)
+        await practiceLike(payload, dir, verifiedWebhookId, "fresh");
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  try {
     raw = fs.readFileSync(file, "utf8");
   } catch (error) {
     // With no target configured, ordinary threaded replies pass through.
@@ -253,7 +295,7 @@ export async function consumeRehearsal(
       JSON.parse(fs.readFileSync(questionPath, "utf8")).providerId === parent
     ) {
       if (verifiedWebhookId)
-        await practiceLike(payload, dir, verifiedWebhookId);
+        await practiceLike(payload, dir, verifiedWebhookId, "original");
       return true;
     }
     if (Array.isArray(stored?.retired) && stored.retired.includes(parent))

@@ -129,7 +129,9 @@ Earlier attempts caught failures in address rendering, model action selection, t
 | --- | ---: | ---: |
 | Rent smoke test | 1/1 | 1/1 |
 | Public, one attempt per task | 3/14 (21.4%) | 3/14 (21.4%) |
-| Held-out, six tasks due at 15:45 Pacific | Pending | Pending |
+| Held-out, six tasks | Unscored | Unscored |
+
+At 16:05 Pacific the [benchmark repository](https://github.com/traceroot-ai/personal-agent-bench/tree/9a4d60c39bae234280f40799a449451e3b5406f9) still described the six tasks as held out. The three additional BayMarket tasks were not labeled as the held-out suite.
 
 Rent, cancelling a dog-food subscription and the unrecognized-charge task passed. Eleven tasks failed. The [grade report](evals/public.json) lists every failed check. The [Harbor adapter](bench/README.md) uses the benchmark’s own browser and services with a separate CLI for Kai’s standing rules. It includes a rent-specific evidence check. The public suite’s recorded token estimate was $0.95.
 

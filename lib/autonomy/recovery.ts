@@ -2,26 +2,6 @@ import type { ResearchMode } from "../personal/research";
 
 // Pure checks apply to planner replies only. Actual action receipts go directly
 // from the owning tool to the user, without going through the planner.
-export function missingProvider(text: string) {
-  const request = text
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .replace(/[?.!]+$/, "");
-  const booking =
-    /^(?:(?:please|(?:can|could|would) you|help me|i (?:need|want|would like)(?: to)?) )*(?:(?:book|schedule|make|set up|arrange)(?: me)? )?(?:an? |my )?(?:appointment|visit)\b/.exec(
-      request,
-    );
-  if (!booking) return false;
-  const tail = request.slice(booking[0].length).trim();
-  return (
-    !tail ||
-    /^(?:(?:please|for me|today|tomorrow|on|at|this|next|week|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?::\d{2})? ?[ap]m)\b *)+$/.test(
-      tail,
-    )
-  );
-}
-
 function plainReceipt(reply: string) {
   return reply
     .normalize("NFKC")

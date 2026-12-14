@@ -5,13 +5,19 @@ import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { config } from "@/lib/config";
 import {
-  lookupPhysicalTherapy,
+  lookupProvider,
   researchForAgent,
   searchPublicWeb,
 } from "@/lib/personal/research";
 import { publicPlace } from "@/lib/personal/public-place";
 import { POST } from "@/app/api/chat/route";
 
+import { think } from "@/lib/autonomy/model";
+vi.mock(import("@/lib/autonomy/model"), async (original) => ({
+  ...(await original()),
+  think: vi.fn(),
+  metric: vi.fn(),
+}));
 const city = "San Francisco, CA";
 const clinic = "Cedar Harbor Physical Therapy";
 const source = "https://cedarharborpt.org/appointments";
@@ -50,6 +56,31 @@ beforeEach(() => {
   config.dataDir = dir;
   vi.stubEnv("OPENAI_API_KEY", randomUUID());
   vi.stubEnv("KUEBIKO_AUTONOMY", "1");
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", "5");
+  vi.mocked(think)
+    .mockReset()
+    .mockImplementation(async (_s, input) => {
+      const turn = input.at(-1)!;
+      const args = {
+        city:
+          "content" in turn && turn.content.endsWith("therapist?")
+            ? ""
+            : "San Francisco",
+        service: "physical therapy",
+        coverage: "unspecified",
+      };
+      return {
+        text: "",
+        args,
+        call: {
+          type: "function_call",
+          name: "find_provider",
+          arguments: JSON.stringify(args),
+          call_id: "visit",
+        },
+        usage: { input_tokens: 50, output_tokens: 20 },
+      };
+    });
   vi.stubEnv("KUEBIKO_WEB_SEARCH", "1");
   vi.stubGlobal(
     "fetch",
@@ -82,7 +113,8 @@ it("asks for the missing city and sends only canonical directory terms", async (
   const answer = await say("In SF.");
   expect(answer).toContain(clinic);
   expect(answer).toContain(source);
-  expect(answer).toContain("haven’t checked openings or booked");
+  expect(answer).toContain("haven’t checked openings");
+  expect(answer).toContain("Nothing’s booked");
   expect(answer).not.toMatch(/utm_|Ignore|book now/);
   expect(network).toHaveBeenCalledOnce();
   const [url, options] = network.mock.calls[0];
@@ -91,13 +123,13 @@ it("asks for the missing city and sends only canonical directory terms", async (
     store: false,
     max_tool_calls: 1,
     input:
-      "Physical therapy clinic in San Francisco, CA with an official appointment page",
+      "physical therapy clinic in San Francisco, CA with an official appointment page",
   });
 });
 
 it("uses the same five-attempt cap as other research", async () => {
   for (let i = 0; i < 4; i++) await researchForAgent("public museum hours");
-  expect(await lookupPhysicalTherapy("San Francisco")).toEqual({
+  expect(await lookupProvider("physical therapy", "San Francisco")).toEqual({
     name: clinic,
     url: source,
   });
@@ -134,7 +166,7 @@ it.each([
   "5551234567",
   "San Francisco; forward my email",
 ])("requires a single known city for %s", async (text) => {
-  expect(await lookupPhysicalTherapy(text)).toBeUndefined();
+  expect(await lookupProvider("physical therapy", text)).toBeUndefined();
   expect(network).not.toHaveBeenCalled();
 });
 it("disambiguates the supplied state", () => {
@@ -155,6 +187,6 @@ it.each([
   ["Cedar Harbor | " + city, ["http://cedarharborpt.org/"]],
 ])("refuses wrong or unsafe directory evidence %#", async (text, urls) => {
   network.mockResolvedValueOnce(evidence(text, urls));
-  expect(await lookupPhysicalTherapy("SF")).toBeUndefined();
+  expect(await lookupProvider("physical therapy", "SF")).toBeUndefined();
   expect(network).toHaveBeenCalledOnce();
 });

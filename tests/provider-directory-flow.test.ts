@@ -5,14 +5,34 @@ import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/photon/webhook/route";
 import { config } from "@/lib/config";
-import { lookupPhysicalTherapy } from "@/lib/personal/research";
+import { lookupProvider } from "@/lib/personal/research";
 import { read, update } from "@/lib/store";
 
-// Keep the signed inbound route and the real directory decision intact.
-// Only the public lookup and outbound iMessage transport return fixtures.
+// Exercise the signed route and the real directory guards.
+// Decision, directory evidence and outbound iMessage delivery use fixtures.
+import { think } from "@/lib/autonomy/model";
+vi.mock(import("@/lib/autonomy/model"), async (original) => ({
+  ...(await original()),
+  think: vi.fn(),
+  metric: vi.fn(),
+}));
+function propose(service = "physical therapy", city = "Seattle") {
+  const args = { service, city, coverage: "unspecified" };
+  return {
+    text: "",
+    usage: { input_tokens: 50, output_tokens: 16 },
+    args,
+    call: {
+      type: "function_call" as const,
+      name: "find_provider",
+      call_id: "lookup",
+      arguments: JSON.stringify(args),
+    },
+  };
+}
 vi.mock(import("@/lib/personal/research"), async (original) => ({
   ...(await original()),
-  lookupPhysicalTherapy: vi.fn(),
+  lookupProvider: vi.fn(),
 }));
 type Reply = {
   spaceId: string;
@@ -69,7 +89,8 @@ beforeEach(() => {
   vi.stubEnv("OPENAI_API_KEY", "offline");
   const network = vi.fn().mockRejectedValue(Error("Unexpected network call"));
   vi.stubGlobal("fetch", network);
-  vi.mocked(lookupPhysicalTherapy).mockResolvedValue(option);
+  vi.mocked(think).mockReset().mockResolvedValue(propose());
+  vi.mocked(lookupProvider).mockResolvedValue(option);
   delivered.length = 0;
   update((db) => {
     db.photonSpace = pin;
@@ -80,7 +101,7 @@ beforeEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    vi.mocked(lookupPhysicalTherapy).mockReset();
+    vi.mocked(lookupProvider).mockReset();
     Object.assign(config, { dataDir, photon });
     fs.rmSync(dir, { recursive: true, force: true });
     expect(network).not.toHaveBeenCalled();
@@ -117,7 +138,7 @@ function priorQuestion(owner = pin.personId) {
       },
     );
   });
-  return providerId;
+  return { original: id, question: providerId, plain: undefined };
 }
 
 function signedMessage(
@@ -175,7 +196,11 @@ async function expectOption(message: ReturnType<typeof signedMessage>) {
   await message.deliver();
   expect(delivered).toHaveLength(1);
   await message.deliver();
-  expect(lookupPhysicalTherapy).toHaveBeenCalledExactlyOnceWith("Seattle");
+  expect(think).toHaveBeenCalledTimes(1);
+  expect(lookupProvider).toHaveBeenCalledExactlyOnceWith(
+    "physical therapy",
+    "Seattle, WA",
+  );
   expect(delivered).toHaveLength(1);
   expect(delivered[0]).toMatchObject({
     spaceId: pin.spaceId,
@@ -194,28 +219,156 @@ it("finds one option directly from the city without booking or asking for a clin
   await expectOption(signedMessage(request));
 });
 
-it.each(["plain", "threaded"])(
-  "resumes a prior provider question from a %s signed reply",
+it.each(["plain", "question", "original"] as const)(
+  "resumes a prior provider question with the correct thread target (%s)",
   async (kind) => {
-    const parent = priorQuestion();
-    await expectOption(
-      signedMessage(followup, kind === "threaded" ? parent : undefined),
-    );
+    const targets = priorQuestion();
+    await expectOption(signedMessage(followup, targets[kind]));
   },
 );
 
 it.each(["wrong parent", "prior owner", "unpaired sender"])(
   "does not consult the directory for a %s",
   async (kind) => {
-    const parent = priorQuestion(kind === "prior owner" ? "other" : pin.personId);
+    const targets = priorQuestion(
+      kind === "prior owner" ? "other" : pin.personId,
+    );
     const reply = signedMessage(
       followup,
-      kind === "wrong parent" ? randomUUID() : parent,
+      kind === "wrong parent" ? randomUUID() : targets.question,
       kind === "unpaired sender" ? "other" : pin.personId,
     );
     await reply.deliver();
-    expect(lookupPhysicalTherapy).not.toHaveBeenCalled();
+    expect(lookupProvider).not.toHaveBeenCalled();
     expect(JSON.stringify(delivered)).not.toContain(option.url);
     if (kind === "unpaired sender") expect(delivered).toEqual([]);
+  },
+);
+
+it("lets the model decline a lookup, even when the text would have matched the old parser", async () => {
+  const text = "Do you have a part of town in mind?";
+  vi.mocked(think).mockResolvedValueOnce({
+    ...propose(),
+    call: undefined,
+    text,
+    args: {},
+  });
+  await signedMessage(request).deliver();
+  expect(delivered[0].content.text).toBe(text);
+  expect(lookupProvider).not.toHaveBeenCalled();
+});
+
+it("lets the model use a service and place from separate signed turns without searching for the plan", async () => {
+  const dialog = [
+    ["Can you help arrange a visit?", "Do you have a provider in mind?"],
+    [
+      "Could you choose somewhere around Seattle?",
+      "What kind of care would you like?",
+    ],
+    ["Maybe mental health counseling", "Does the format matter?"],
+    ["Either is fine.", "Any particular coverage?"],
+  ];
+  for (const [text, reply] of dialog) {
+    vi.mocked(think).mockResolvedValueOnce({
+      ...propose(),
+      call: undefined,
+      text: reply,
+      args: {},
+    });
+    await signedMessage(text).deliver();
+    vi.advanceTimersByTime(1200);
+  }
+  expect(lookupProvider).not.toHaveBeenCalled();
+  const decision = propose("mental health counseling");
+  decision.args.coverage = "requested";
+  vi.mocked(think).mockResolvedValueOnce(decision);
+  vi.mocked(lookupProvider).mockResolvedValueOnce({
+    ...option,
+    name: "Cedar Harbor Counseling",
+  });
+  const response = signedMessage("My plan is Fictional Evergreen.");
+  await response.deliver();
+  await response.deliver();
+  expect(think).toHaveBeenCalledTimes(5);
+  expect(lookupProvider).toHaveBeenCalledExactlyOnceWith(
+    "mental health counseling",
+    "Seattle, WA",
+  );
+  expect(delivered.at(-1)?.content.text).toContain("Cedar Harbor Counseling");
+  expect(delivered.at(-1)?.content.text).toContain(
+    "haven’t verified your coverage",
+  );
+  expect(delivered.at(-1)?.content.text).not.toContain("Evergreen");
+});
+
+it.each([
+  [
+    "Don't search for physical therapy in Seattle.",
+    "physical therapy",
+    "Seattle",
+  ],
+  ["Find a practice in Seattle.", "mental health counseling", "Seattle"],
+  ["Find a physical therapist near me.", "physical therapy", "Seattle"],
+  [
+    "Find a physical therapist in Seattle.",
+    "physical therapy",
+    "San Francisco",
+  ],
+  ["Find a physical therapist in Seattle, NY.", "physical therapy", "Seattle"],
+  [
+    "Find a physical therapist in Seattle.",
+    "mental health counseling",
+    "Seattle",
+  ],
+  [
+    "Find a physical therapist in Seattle.",
+    "physical therapy",
+    "Seattle with insurance",
+  ],
+  [
+    "Find a physical therapist in Seattle.",
+    "physical therapy for Alex",
+    "Seattle",
+  ],
+  [
+    "Find a practice in Seattle. Here's https://example.org/physical-therapy",
+    "physical therapy",
+    "Seattle",
+  ],
+  [
+    "Find a dentist. Here's https://example.org/Seattle",
+    "dental care",
+    "Seattle",
+  ],
+])(
+  "rejects a tool proposal with unsupported fields or explicit refusal %#",
+  async (text, service, city) => {
+    vi.mocked(think).mockResolvedValueOnce(propose(service, city));
+    await signedMessage(text).deliver();
+    expect(lookupProvider).not.toHaveBeenCalled();
+  },
+);
+it.each(["expired", "failed", "forgotten", "unconfirmed", "previous pairing"])(
+  "doesn't borrow %s history",
+  async (mode) => {
+    priorQuestion();
+    update(({ messages }) => {
+      if (mode === "expired")
+        messages[0].at = new Date(Date.now() - 600000).toISOString();
+      if (mode === "failed") messages[1].failed = true;
+      if (mode === "unconfirmed") delete messages[1].providerId;
+      if (mode === "previous pairing")
+        messages[0].photonOrigin!.spaceId = "old";
+      if (mode === "forgotten")
+        messages.push({
+          id: randomUUID(),
+          channel: "console",
+          direction: "in",
+          text: "Please forget that.",
+          at: new Date().toISOString(),
+        });
+    });
+    await signedMessage(followup).deliver();
+    expect(lookupProvider).not.toHaveBeenCalled();
   },
 );

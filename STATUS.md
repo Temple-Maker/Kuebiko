@@ -159,3 +159,11 @@ A live planner with fictional restaurant evidence produced two short recommendat
 Florence can look for a public physical therapy practice by city before the user has chosen a clinic. Only the service and a recognized city and state from a local US Census Gazetteer go into that search. A matching, cited practice page is a lead. No availability, contact, insurance acceptance or booking is inferred. If no page passes the checks, Florence offers the professional association’s directory. General public search still blocks health information. Signed webhook and web chat tests use simulated search and delivery.
 
 The planner can seek a second source for a specific observation within the same search allowance. A comparison needs evidence from separate publishers. Reminder history is available to the paired owner and excluded from later writing and planning context. A real phone cancellation stopped a repeating reminder after two delivered alerts, with no manual intervention or third alert.
+
+## 16:05 · Model tool selection and reminder continuity
+
+Removed the special-case physical therapy router and the scripted provider question. The planner now chooses among public directories, calendars, regular research and clarifying questions. A directory read uses the service vocabulary and canonical US city from recent, linked user messages. No form is opened, coverage checked or appointment made. Ten fictional conversations used the live planner with simulated search. They included a service and city supplied on different turns, an insurance preference, an ambiguous specialty and a refusal to search.
+
+A signed selection from a cancellation list now keeps the remaining reminder identities for up to five minutes. Further numbers or the rest refer to that subset. A repeated webhook cannot apply the same cancellation again. The planner can request a current list, history or the first entries after a list, with private results returned directly. A live planner using synthetic messages recalled five earlier entries. The phone incident required manual intervention to stop two remaining series. The new sequence was tested with mock delivery, not replayed on the handset.
+
+The upstream benchmark at 9a4d60c still says six tasks are held out. The three additional store tasks are a separate contribution. No held-out scores are reported.

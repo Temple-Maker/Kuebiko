@@ -64,6 +64,11 @@ function activity(text: string) {
   return title.replace(/\bmy\b/gi, "your").replace(/\bmyself\b/gi, "yourself");
 }
 
+export function repeatLabel(label: string) {
+  return label.replace(/^every (?:1|one) (minute|hour|day|week)$/i, "every $1")
+    .replace(/^every ([2-9]|[1-9]\d+) (minute|hour|day|week)$/i, "every $1 $2s");
+}
+
 function cadence(r: Schedule, anchor?: number) {
   if (!r.repeat) return "";
   const { label, remaining, until } = r.repeat;
@@ -76,7 +81,7 @@ function cadence(r: Schedule, anchor?: number) {
         ? " until " + when(until, anchor).replace(/^at /, "")
         : "";
   return (
-    label.replace(/^every (?:1|one) (minute|hour|day|week)$/i, "every $1") +
+    repeatLabel(label) +
     limit
   );
 }

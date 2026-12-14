@@ -750,10 +750,13 @@ it.each([
   "Can you schedule a visit tomorrow?",
   "I need an appointment next Tuesday at 3 pm.",
 ])(
-  "asks for the missing provider before invoking the planner — %s",
+  "lets the planner ask for missing details without starting a booking — %s",
   async (request) => {
-    expect(await converse(request, web)).toMatch(/which provider/i);
-    expect(think).not.toHaveBeenCalled();
+    const clarification = "What kind of appointment do you need, and in which city?";
+    const turns = plan(say(clarification));
+    expect(await converse(request, web)).toBe(clarification);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].allowed).toEqual(expect.arrayContaining(["find_provider","availability","research"]));
     expect(handleAvailabilityText).not.toHaveBeenCalled();
     expect(requestWeb).not.toHaveBeenCalled();
   },
@@ -1557,7 +1560,7 @@ it("only exposes a current signed reminder request to the schedule tool", async 
   expect(turns).toEqual([
     {
       input: [{ role: "user", content: text }],
-      allowed: ["schedule_reminder"],
+      allowed: ["schedule_reminder", "read_organizer"],
     },
   ]);
   expect(handleScheduleTool).toHaveBeenCalledExactlyOnceWith(text, ctx, args);

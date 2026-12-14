@@ -1,4 +1,5 @@
-import { cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
+import { reminderSelection } from "./reminder-selection";
+import { repeatLabel, cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
 import { reminderCancellationRequest, requestAfterCourtesy } from "./request-language";
 import { requestedList, requestedReminderHistory } from "./reminder-list";
 import { reminderOpening, reminderTime } from "./reminder-language";
@@ -44,6 +45,7 @@ type Ledger = DB & {
     tasks: Task[];
     reminders: Reminder[];
     cancellations?: string[];
+    choice?: ReminderChoice;
   };
 };
 
@@ -114,6 +116,8 @@ export async function handleTaskText(
 ): Promise<string | undefined> {
   const list = requestedList(text);
   if (list) return runTaskCommand(list, context, text);
+  const bulk = cancelGroup(text, context);
+  if (bulk !== undefined) return bulk;
   const earlier = earlierItems.test(requestAfterCourtesy(text));
   const history = requestedReminderHistory(text);
   if (history && !earlier)
@@ -353,7 +357,12 @@ function runTaskCommand(
             return "I couldn’t confirm delivery. I can’t take back a message already on its way.";
           return "I couldn’t find a pending reminder that matches. I left the others alone.";
         }
-        if (matches.length > 1) return cancelQuestion(reminders, matches);
+        if (matches.length > 1) {
+          const reply = cancelQuestion(reminders, matches);
+          if (phone && source && matches.every(n => reminders[n-1].owner === owner))
+            db.personal.choice = remainingChoice(reminders, matches, source, reply, sentMs+300_000);
+          return reply;
+        }
         const [n] = matches;
         const r = reminders[n - 1];
         if (sentMs < r.createdAt)
@@ -529,10 +538,43 @@ function reminderHistory(
       expired: "Expired",
       unconfirmed: "Delivery unconfirmed",
     }[r.status];
-    const repeat = r.repeat ? " · " + r.repeat.label : "";
+    const repeat = r.repeat ? " · " + repeatLabel(r.repeat.label) : "";
     return `• ${state} · ${r.text}${repeat} · set ${pacific.format(r.createdAt)}`;
   });
   return [`Reminder history · ${summary}`, ...rows].join("\n");
+}
+
+// A model may choose what to read, never a write command or a recipient.
+// Deliver the owner's verified rows directly, without another model call.
+export function readOrganizer(text: string, ctx: Context, scope: string, count: string) {
+  const phone = ctx.by === "photon";
+  const db: Ledger = read();
+  const owner = pairing(db);
+  const sent = Date.parse(ctx.sentAt ?? "");
+  const now = Date.now();
+  const request = db.messages.findLast(m => m.channel === "photon");
+  if (phone && (!owner || !request || request.id !== ctx.photonId || request.privateKind ||
+      !matchesInbound(db, text, ctx) || !timestamp.safeParse(ctx.sentAt).success ||
+      !(sent <= now + 5000 && now - sent < 300_000)))
+    return "I couldn’t verify that request from your paired phone.";
+  if (scope === "open_tasks" || scope === "active_reminders")
+    return runTaskCommand(scope === "open_tasks" ? "My tasks" : "My reminders", ctx, text);
+  if (!phone) return "I can show reminder history on your paired phone.";
+  if (scope === "all_reminders" && /\breminders?\b/i.test(text))
+    return reminderHistory(text, ctx, "all");
+  const turn = previousPhoneReply(db, ctx, sent, now);
+  if (scope !== "first_reminders" || !turn || !/^(?:Reminders|You have one reminder\.)\n/.test(turn.reply.text))
+    return "Which list do you mean?";
+  // Use the original ledger order even when there are newer cancellations.
+  const n = Number(count);
+  const number = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][n];
+  if (!Number.isInteger(n) || n < 1 || n > 20 ||
+      !new RegExp("\\b(?:" + n + "|" + (number || n) + ")\\b", "i").test(text))
+    return "How many of the earliest reminders should I show?";
+  const rows = (db.personal?.reminders ?? []).filter(r => r.owner === owner && r.createdAt <= sent).slice(0,n);
+  const state = { accepted:"Sent", canceled:"Canceled", expired:"Expired", scheduled:"Active", unconfirmed:"Delivery unconfirmed" };
+  return ["Reminder history · First " + rows.length, ...rows.map(r =>
+    "• " + state[r.status] + " · " + r.text + " · set " + pacific.format(r.createdAt))].join("\n");
 }
 
 // An "other items" question has no authority to change anything. Only use
@@ -1007,7 +1049,10 @@ function reminderTurn(text: string, ctx: Context) {
         const r = list[n - 1];
         if (r.createdAt > sent) return stale;
         db.personal.cancellations.push(source);
-        return cancelSelected(r);
+        const receipt = cancelSelected(r);
+        const left = matches.filter(number => number !== n);
+        db.personal.choice = remainingChoice(list, left, source, receipt, Date.parse(request.photonOrigin!.sentAt)+300_000);
+        return receipt;
       }
       if (move) {
         const n = previousReminder(db, ctx, list, sent, now);
@@ -1088,6 +1133,86 @@ function reminderTurn(text: string, ctx: Context) {
   } catch {
     return stale;
   }
+}
+
+// A continuation authorizes at most the reminders in the delivered choice.
+// Each step records the new remaining subset and the digest of its expected
+// receipt. A different thread, an edit or an intervening topic breaks the link.
+type ReminderChoice = {
+  request: string;
+  receipt: string;
+  until: number;
+  targets: { number: number; version: string }[];
+};
+
+function remainingChoice(list: Reminder[], numbers: number[], source: string, reply: string, until: number): ReminderChoice {
+  return {
+    request: source, receipt: digest(reply), until,
+    targets: numbers.map(number=>{
+      const item=list[number-1];
+      return {number, version:item.changedBy ?? item.source};
+    }),
+  };
+}
+
+function cancelGroup(text: string, ctx: Context) {
+  const selection = reminderSelection(text);
+  if (!selection || ctx.by!=="photon" || config.photon.mock || !ctx.photonId) return;
+  const all = selection==="all";
+  const snapshot:Ledger=read();
+  const last = snapshot.messages.filter(m=>m.channel==="photon").at(-2);
+  const active = snapshot.personal?.choice;
+  if (!all && (!active || !last || active.receipt!==digest(last.text))) return;
+  // The original single-choice path also handles ordinals, titles, and
+  // concurrent changes. Continue there for a single number on the first turn.
+  if (Array.isArray(selection) && selection.length===1 && last?.text.startsWith("Which reminder should I cancel?")) return;
+  const stale="I couldn’t match that to the current reminders. I left them alone.";
+  return update((db:Ledger)=>{
+    const personal=db.personal;
+    const owner=pairing(db), now=Date.now(), sent=Date.parse(ctx.sentAt??"");
+    const message=db.messages.findLast(m=>m.channel==="photon");
+    const key=digest(ctx.photonId!);
+    if (!owner || !message || message.privateKind || message.id!==ctx.photonId ||
+        !matchesInbound(db,text,ctx) || !timestamp.safeParse(ctx.sentAt).success ||
+        !(sent<=now+5000 && now-sent<300_000) || personal?.cancellations?.includes(key)) return stale;
+    if (!personal) return "You have no pending reminders.";
+    const list=personal.reminders;
+    const current=cancelChoices(list,r=>r.owner===owner);
+    const previous = personal.choice;
+    const linked = !all || ctx.parentMessageId != null;
+    let choices=current;
+    if(linked) {
+      const turn=previousPhoneReply(db,ctx,sent,now);
+      if (!previous || !turn || now>=previous.until || sent>=previous.until ||
+          digest(turn.request.id)!==previous.request || digest(turn.reply.text)!==previous.receipt ||
+          !personal.cancellations?.includes(previous.request) ||
+          previous.targets.some(({number,version})=>{
+            const r=list[number-1];
+            return !r || !current.includes(number) || version!==(r.changedBy??r.source);
+          })) return stale;
+      choices=previous.targets.map(t=>t.number);
+    }
+    if (selection==="leave") {
+      delete personal.choice;
+      return "I left the remaining reminders as they were.";
+    }
+    if (!choices.length) return "You have no pending reminders.";
+    if (selection==="both" && choices.length!==2) return stale;
+    const selected=Array.isArray(selection)?selection:choices;
+    if (!selected.length || !selected.every(n=>choices.includes(n)&&list[n-1].createdAt<=sent)) return stale;
+    const left=choices.filter(n=>!selected.includes(n));
+    const pending=selected.some(n=>list[n-1].status==="unconfirmed");
+    const answer=selected.length===1 ? cancelSelected(list[selected[0]-1]) :
+      "I canceled "+selected.length+" reminders."+
+      (pending?" An alert may already be on the way.":"");
+    for(const n of selected) list[n-1].status="canceled";
+    const total=current.length-selected.length;
+    const receipt=answer+(total===0?" You have no active reminders.":total===1?" One reminder is still active.":" "+total+" reminders are still active.");
+    (personal.cancellations??=[]).push(key);
+    if(left.length) personal.choice=remainingChoice(list,left,key,receipt,previous!.until);
+    else delete personal.choice;
+    return receipt;
+  });
 }
 
 function cancelSelected(r: Reminder) {

@@ -402,9 +402,8 @@ it("keeps a retired rehearsal private and accepts only the new question’s exac
   expect(apply).toHaveBeenCalledExactlyOnceWith("2025550142");
 });
 
-function signed(payload: unknown) {
-  const body = JSON.stringify(payload),
-    id = "practice-hook";
+function signed(payload: unknown, id = "practice-hook") {
+  const body = JSON.stringify(payload);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const key = Buffer.from("synthetic", "base64");
   const signature = createHmac("sha256", key)
@@ -553,8 +552,8 @@ it.each([
   expect(fs.existsSync(file("question.json"))).toBe(false);
 });
 
-function armedPractice() {
-  target({ askAfterCorrection: true, expectedSuffix: "0100" });
+function armedPractice(retired?: string[]) {
+  target({ askAfterCorrection: true, expectedSuffix: "0100", retired });
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   const save = (name: string, details: object) =>
     fs.writeFileSync(file(name + ".json"), JSON.stringify(details));
@@ -664,4 +663,116 @@ it.each([
   expect(run).not.toHaveBeenCalled();
   expect(apply).not.toHaveBeenCalled();
   expect(fs.existsSync(file("practice-result.json"))).toBe(false);
+});
+
+const nextParent = "renewed-practice";
+const like = { type: "reaction", kind: "native", reaction: "like" };
+function renewedPractice(retired?: string[]) {
+  armedPractice(retired);
+  vi.setSystemTime(stored("target.json").expiresAt + 60_000);
+  const start = Date.now() - 1000;
+  const gate = {
+    ...stored("practice-gate.json"),
+    parent: nextParent,
+    start,
+    expires: start + 1_200_000,
+  };
+  fs.writeFileSync(file("practice-gate-2.json"), JSON.stringify(gate));
+  return { gate, payload: event({ id: "new-like", parentMessageId: nextParent, content: like }) };
+}
+
+it("accepts only one signed like on the renewed prompt after the original target expires", async () => {
+  const { POST } = await import("@/app/api/photon/webhook/route");
+  const sim = await import("@/lib/autonomy/practice-submit");
+  const run = vi.spyOn(sim, "simulateOnce").mockClear().mockResolvedValue(true);
+  const { payload } = renewedPractice();
+  const previous = fs.readdirSync(file("")).map((name) =>
+    [name, fs.readFileSync(file(name), "utf8")] as const,
+  );
+  const unsigned = signed(payload);
+  unsigned.headers.delete("webhook-signature");
+  expect((await POST(unsigned)).status).toBe(401);
+  expect(run).not.toHaveBeenCalled();
+  const responses = await Promise.all([POST(signed(payload)), POST(signed(payload))]);
+  expect(responses.map((r) => r.status)).toEqual([200, 200]);
+  const other = event({ id: "another-like", parentMessageId: nextParent, content: like });
+  expect((await POST(signed(other, "other-hook"))).status).toBe(200);
+  expect(run).toHaveBeenCalledExactlyOnceWith("0100");
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const receipt = {
+    messageHash: hash("new-like"),
+    questionHash: hash(nextParent),
+    webhookHash: hash("practice-hook"),
+    at: Date.now(),
+  };
+  expect(stored("practice-claim-2.json")).toEqual(receipt);
+  expect(stored("practice-result-2.json")).toEqual({ ...receipt, count: 1 });
+  for (const [name, raw] of previous)
+    expect(fs.readFileSync(file(name), "utf8")).toBe(raw);
+  expect(fs.existsSync(file("practice-claim.json"))).toBe(false);
+  expect(fs.existsSync(file("practice-result.json"))).toBe(false);
+  expect(read().messages).toEqual([]);
+});
+
+it.each([
+  "original claim", "original result", "overlap", "touching", "too long", "expired",
+  "retired", "same parent", "wrong owner", "wrong target", "wrong correction",
+  "changed question", "failed correction", "changed claim", "missing target", "changed target",
+])("keeps a renewed practice reply private without simulation on %s", async (mode) => {
+  const sim = await import("@/lib/autonomy/practice-submit");
+  const run = vi.spyOn(sim, "simulateOnce").mockClear().mockResolvedValue(true);
+  const { gate, payload } = renewedPractice(mode === "retired" ? [nextParent] : []);
+  const first = stored("practice-gate.json");
+  const patch = (name: string, fields: object) =>
+    fs.writeFileSync(file(name), JSON.stringify({ ...stored(name), ...fields }));
+  if (mode === "original claim") fs.writeFileSync(file("practice-claim.json"), "{}");
+  if (mode === "original result") fs.writeFileSync(file("practice-result.json"), "{}");
+  if (mode === "overlap" || mode === "touching") {
+    gate.start = first.expires - Number(mode === "overlap");
+    gate.expires = gate.start + 90_000;
+    vi.setSystemTime(first.expires + 5000);
+  }
+  if (mode === "too long") gate.expires++;
+  if (mode === "expired") gate.expires = Date.now();
+  if (mode === "same parent") gate.parent = first.parent;
+  if (mode === "wrong owner") gate.owner = "a".repeat(64);
+  if (mode === "wrong target") gate.targetHash = "a".repeat(64);
+  if (mode === "wrong correction") gate.messageHash = "a".repeat(64);
+  if (mode === "changed question") patch("question.json", { providerId: "changed" });
+  if (mode === "failed correction") patch("outcome.json", { applied: false });
+  if (mode === "changed claim") patch("claim.json", { messageHash: "b".repeat(64) });
+  if (mode === "missing target") fs.unlinkSync(file("target.json"));
+  if (mode === "changed target") patch("target.json", { expectedSuffix: "0199" });
+  fs.writeFileSync(file("practice-gate-2.json"), JSON.stringify(gate));
+  const fresh = event({ id: payload.data.object.id, parentMessageId: gate.parent, content: like });
+  expect(await consumeRehearsal(fresh, apply, "hook")).toBe(true);
+  expect(run).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+  expect(fs.existsSync(file("practice-claim-2.json"))).toBe(false);
+  expect(fs.existsSync(file("practice-result-2.json"))).toBe(false);
+});
+
+it("silently consumes stale, unpaired, typed and withdrawn responses to a renewed prompt", async () => {
+  const { POST } = await import("@/app/api/photon/webhook/route");
+  const sim = await import("@/lib/autonomy/practice-submit");
+  const run = vi.spyOn(sim, "simulateOnce").mockClear().mockResolvedValue(true);
+  const { payload } = renewedPractice();
+  expect(await consumeRehearsal(payload, apply)).toBe(true);
+  for (const patch of [
+    { createdAt: at(-1001) },
+    { timestamps: { receivedAt: at(-1001) } },
+    { createdAt: at(-300001), timestamps: undefined },
+    { sentBy: { id: "other", kind: "human" } },
+    { content: { type: "text", text: "yes" } },
+    { content: { ...like, action: "remove" } },
+    { content: { ...like, reaction: "love" } },
+    { parentMessageId: "test-practice" },
+  ]) {
+    const input = event({ id: "invalid-like", parentMessageId: nextParent, content: like, ...patch });
+    expect((await POST(signed(input))).status).toBe(200);
+  }
+  expect(run).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+  expect(read().messages).toEqual([]);
+  expect(fs.existsSync(file("practice-claim-2.json"))).toBe(false);
 });
