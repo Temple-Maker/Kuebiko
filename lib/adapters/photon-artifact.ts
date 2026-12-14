@@ -183,6 +183,9 @@ export async function sendArtifactPdf(
       !ready()
     )
       return "unknown";
+    // Keep the signed parent in our local claim. The paired iMessage
+    // endpoint rejected a threaded PDF with HTTP 422, so send the file
+    // once as a standalone attachment in the same verified direct space.
     const sent = await projects.sendMessage(
       {
         path,
@@ -190,7 +193,6 @@ export async function sendArtifactPdf(
         body: {
           senderId: target.senderId,
           spaceId: target.spaceId,
-          parentMessageId: parent,
           content: { type: "attachment", attachmentId: attachment.id },
         },
       },
@@ -203,7 +205,7 @@ export async function sendArtifactPdf(
       sent.projectId !== projectId ||
       !["dispatched", "accepted", "delivered"].includes(sent.status) ||
       sent.deletedAt !== null ||
-      sent.parentMessageId !== parent ||
+      sent.parentMessageId != null ||
       space.platform !== "imessage" ||
       space.id !== target.spaceId ||
       space.kind !== "direct" ||

@@ -585,6 +585,7 @@ export async function converse(text: string, ctx: Context): Promise<string> {
   const providers: string[] = [];
   const reports: { query: string; text: string }[] = [];
   const evidence = new EvidenceReview();
+  let retriedIssuer = false;
   let requested: string[] = [];
   let options = reminderTurn
     ? [reminderTool, organizerRead]
@@ -639,7 +640,23 @@ export async function converse(text: string, ctx: Context): Promise<string> {
         const draft = evidence.comparing
           ? call && evidence.answer(a)
           : choice.text;
-        if (evidence.comparing && !draft) break;
+        if (evidence.comparing && !draft) {
+          // Give a misattributed record one chance to be checked. The
+          // rejected answer is never added to the evidence or chat history.
+          if (
+            evidence.retryAttribution &&
+            !retriedIssuer &&
+            !attempts.done &&
+            reads.some((t) => t.name === "research") &&
+            i < 4
+          ) {
+            retriedIssuer = true;
+            attempts.hint +=
+              " That attribution did not establish who issued the record. Use research to seek the responsible source directly for this same fact within the remaining limits.";
+            continue;
+          }
+          break;
+        }
         const prose = (draft || "")
           .replace(/https?:\/\/\S+/gi, "")
           .trim()

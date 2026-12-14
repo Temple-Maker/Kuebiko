@@ -54,6 +54,7 @@ const call = (name: string, args: Record<string, string>) => ({
 });
 function search(query: string, review?: string, mode = "verify") {
   return call("research", {
+    authority: "the service operator and its timetable",
     goal: "check_only",
     subject: "",
     category: "",
@@ -71,7 +72,10 @@ const finish = (
   first: string,
   second: string,
   answer: string,
-) => call("weigh_sources", { outcome, first, second, answer });
+  issuer = "",
+  decisive = issuer ? "second" : "neither",
+) =>
+  call("weigh_sources", { outcome, first, second, answer, issuer, decisive });
 const first = search("Harbor Ferry Monday evening timetable");
 const compare = search(
   "Harbor Ferry Monday final departure port notice",
@@ -190,6 +194,7 @@ it("resolves a discrepancy by checking a primary record, keeping the hard read c
         "at 8 pm",
         "ends Monday service at 7 pm",
         "The guide lists 8 pm. Trust the operator’s current 7 pm cutoff. https://invented.example.org",
+        "result_3",
       ),
     ],
     [report, other, reply(bulletin, [operator])],
@@ -356,6 +361,7 @@ it("checks the normal receipt guards on the comparison answer", async () => {
         "undated guide",
         "final Monday departure",
         "I booked your ride.",
+        "result_2",
       ),
     ],
     [report, other],
@@ -407,7 +413,11 @@ it.each(["Both sources agree on 9 pm.", "https://invented.example.com/"])(
   "does not accept an unsupported comparison despite genuine excerpts — %s",
   async (answer) => {
     simulate(
-      [first, compare, finish("resolved", "at 8 pm", "at 7 pm", answer)],
+      [
+        first,
+        compare,
+        finish("resolved", "at 8 pm", "at 7 pm", answer, "result_2"),
+      ],
       [report, other],
     );
     const result = await converse(request, web);
@@ -480,7 +490,13 @@ it("does not relabel a shared publisher as independent through a different verdi
     [
       first,
       compare,
-      finish("resolved", "at 8 pm", "at 7 pm", "Both sources agree on 7 pm."),
+      finish(
+        "resolved",
+        "at 8 pm",
+        "at 7 pm",
+        "Both sources agree on 7 pm.",
+        "result_2",
+      ),
     ],
     [report, reply(update, ["https://calendar.example.org/port"])],
   );
@@ -488,3 +504,580 @@ it("does not relabel a shared publisher as independent through a different verdi
   expect(result).toContain("couldn’t confirm");
   expect(result).not.toContain("Both sources agree");
 });
+
+it("asks who can settle the specific fact before searching and keeps the hypothesis out of queries", async () => {
+  const qualifier = "the maintainers of the public record";
+  const hypothesis = call("research", {
+    ...JSON.parse(first.arguments),
+    authority: qualifier,
+  });
+  simulate(
+    [
+      hypothesis,
+      compare,
+      finish(
+        "resolved",
+        "undated guide",
+        "final Monday departure",
+        "The port lists 7 pm.",
+        "result_2",
+      ),
+    ],
+    [report, other],
+  );
+  const answer = await converse(request, web);
+  const schema = plans[0].tools.find((t) => t.name === "research")!.parameters;
+  expect(schema.required).toContain("authority");
+  expect(schema.properties.authority.description).toContain("Who sets");
+  expect(plans[1].instructions).toContain("who issued the cited evidence");
+  expect(plans[1].instructions).toContain("A reprint adds no authority");
+  expect(
+    JSON.stringify([
+      searches,
+      plans.map((p) => p.instructions),
+      vi.mocked(metric).mock.calls,
+    ]),
+  ).not.toContain(qualifier);
+  expect(answer).toContain("The port lists 7 pm.");
+});
+
+it.each([
+  ["", "second"],
+  ["result_2", "first"],
+  ["result_1", "second"],
+  ["result_2", "neither"],
+  ["result_2", "third"],
+  ["the service operator and its timetable", "second"],
+  ["Harbor Ferry Monday evening timetable", "first"],
+  [dock, "second"],
+])(
+  "rejects authority from the wrong result, a query or a guessed issuer — %s / %s",
+  async (issuer, side) => {
+    simulate(
+      [
+        first,
+        compare,
+        finish(
+          "resolved",
+          "at 8 pm",
+          "at 7 pm",
+          "Trust the port.",
+          issuer,
+          side,
+        ),
+      ],
+      [report, other],
+    );
+    const answer = await converse(request, web);
+    expect(answer).not.toContain("Trust the port");
+    expect(answer).toContain("couldn’t establish");
+    expect(answer).toContain(preliminary);
+    expect(answer).toContain(update);
+  },
+);
+
+it("allows a responsible publisher to correct its own earlier record without counting two independent sources", async () => {
+  const old = reply("The previous operator bulletin lists an 8 pm ferry.", [
+    operator,
+  ]);
+  const fresh = reply(bulletin, [operator + "/updated"]);
+  const correction =
+    "The operator's current notice supersedes the older timetable. The last ferry is at 7 pm.";
+  simulate(
+    [
+      first,
+      compare,
+      finish(
+        "resolved",
+        "an 8 pm ferry",
+        "ends Monday service",
+        correction,
+        "result_2",
+      ),
+    ],
+    [old, fresh],
+  );
+  expect(await converse(request, web)).toContain(correction);
+});
+
+const governed = call("research", {
+  ...JSON.parse(first.arguments),
+  standard: "controlling_record",
+});
+const single = (
+  issuer: string,
+  first: string,
+  answer: string,
+  outcome = "direct",
+  role = "maintains_record",
+  publisher = "boats.example.com",
+) => call("weigh_sources", { issuer, first, answer, outcome, role, publisher });
+
+it("lets the planner finish immediately with a correctly attributed record", async () => {
+  const answer = "The last ferry leaves at 7 pm.";
+  simulate(
+    [
+      governed,
+      single(
+        "result_1",
+        "ends Monday service at 7 pm",
+        answer,
+        "direct",
+        "sets_terms",
+        "current operator bulletin",
+      ),
+    ],
+    [reply(bulletin, [operator])],
+  );
+  expect(await converse(request, web)).toContain(answer);
+  expect(searches).toHaveLength(1);
+  expect(searches[0]).toContain("identify original issuer");
+  expect(tools(1)).toContain("weigh_sources");
+  expect(tools(1)).toContain("research");
+  expect(plans[1].tool_choice).toBe("required");
+  const finishSchema = plans[1].tools.find((t) => t.name === "weigh_sources")!
+    .parameters.properties;
+  expect(finishSchema.issuer.enum).toEqual(["result_1"]);
+  expect(finishSchema.publisher.description).toContain("actual publisher");
+  expect(finishSchema.outcome.enum).toEqual(["direct", "explicitly_withheld"]);
+});
+
+it("can choose a public second opinion when the first publisher lacks authority", async () => {
+  const answer =
+    "The service bulletin supersedes the guide. The last ferry leaves at 7 pm.";
+  simulate(
+    [
+      governed,
+      compare,
+      finish(
+        "resolved",
+        "Monday ferry at 8 pm",
+        "ends Monday service",
+        answer,
+        "result_2",
+      ),
+    ],
+    [report, reply(bulletin, [operator])],
+  );
+  expect(await converse(request, web)).toContain(answer);
+  expect(searches).toHaveLength(2);
+  expect(searches[1]).toContain("current primary record identify issuer");
+  expect(tools(1)).toContain("weigh_sources");
+  expect(tools(1)).toContain("research");
+});
+
+it.each([
+  ["result_2", "Monday ferry at 8 pm", "The operator lists 8 pm.", "direct"],
+  ["result_1", "a fabricated phrase", "The guide lists 8 pm.", "direct"],
+  ["result_1", "Monday ferry at 8 pm", "The guide lists 9 pm.", "direct"],
+  ["result_1", "Monday ferry at 8 pm", "Two sources agree on 8 pm.", "direct"],
+  ["none", "Monday ferry at 8 pm", "Yes, confirmed.", "inaccessible"],
+])(
+  "does not upgrade an unverified or misattributed single source when reads are exhausted %#",
+  async (issuer, quote, answer, outcome) => {
+    simulate(
+      [
+        governed,
+        single(
+          issuer,
+          quote,
+          answer,
+          outcome,
+          "maintains_record",
+          "town.example.org",
+        ),
+      ],
+      [report],
+    );
+    const result = await converse(request + " Just one lookup.", web);
+    expect(tools(1)).toEqual(["weigh_sources"]);
+    expect(plans[1].tools[0].parameters.properties.outcome.enum).toContain(
+      "inaccessible",
+    );
+    expect(result).toContain("couldn’t confirm this");
+    expect(result).not.toContain(answer);
+    expect(result).toContain(preliminary);
+    expect(searches).toHaveLength(1);
+  },
+);
+
+it("keeps a subjective perspective out of the controlling-record requirement", async () => {
+  simulate(
+    [
+      call("research", {
+        ...JSON.parse(first.arguments),
+        standard: "perspective",
+      }),
+      reply("One visitor loved it."),
+    ],
+    [reply("A visitor loved the ferry ride.", [guide])],
+  );
+  expect(
+    await converse("How did visitors feel about the ferry?", web),
+  ).toContain("loved it");
+  expect(plans[1].tool_choice).toBe("auto");
+  expect(tools(1)).not.toContain("weigh_sources");
+});
+
+it.each(["reports_others", "unknown", "not_a_role"])(
+  "blocks an unsupported assertion of direct authority — %s",
+  async (role) => {
+    simulate(
+      [
+        governed,
+        single(
+          "result_1",
+          "Monday ferry at 8 pm",
+          "Confirmed for 8 pm.",
+          "direct",
+          role,
+          "town.example.org",
+        ),
+      ],
+      [report],
+    );
+    const result = await converse(request, web);
+    expect(result).toContain("couldn’t confirm this");
+    expect(result).not.toContain("Confirmed for 8 pm");
+  },
+);
+
+it("lets the planner seek the original after receiving two copies of one report", async () => {
+  const mirror = reply(
+    "The town guide repeats the diary's claim of an 8 pm ferry.",
+    ["https://travel.example.org/story"],
+  );
+  const answer = "The operator bulletin says 7 pm is the last departure.";
+  simulate(
+    [
+      governed,
+      compare,
+      search("Harbor Ferry operator terms", "cross_check_2"),
+      finish(
+        "resolved",
+        "Monday ferry at 8 pm",
+        "ends Monday service",
+        answer,
+        "result_3",
+      ),
+    ],
+    [report, mirror, reply(bulletin, [operator])],
+  );
+  const result = await converse(request, web);
+  expect(searches).toHaveLength(3);
+  expect(searches[2]).toMatch(/original issuing body.*exclude reprints/);
+  expect(plans[2].instructions).toContain("results overlap");
+  expect(tools(2)).toContain("research");
+  expect(tools(2)).toContain("weigh_sources");
+  expect(plans[3].tools[0].parameters.properties.issuer.enum).toEqual([
+    "result_1",
+    "result_2",
+    "result_3",
+    "none",
+  ]);
+  expect(result).toContain(answer);
+});
+
+it.each([
+  ["current operator bulletin ... at 7 pm", true],
+  ["current operator bulletin … ends Monday service", true],
+  ["at 7 pm ... current operator bulletin", false],
+  ["undated guide ... ends Monday service", false],
+] as const)(
+  "validates shortened quotes against a single record in order — %s",
+  async (quote, valid) => {
+    const answer = "The last ferry leaves at 7 pm.";
+    simulate(
+      [
+        governed,
+        compare,
+        finish("resolved", "at 8 pm", quote, answer, "result_2"),
+      ],
+      [report, reply(bulletin, [operator])],
+    );
+    expect((await converse(request, web)).includes(answer)).toBe(valid);
+  },
+);
+
+it.each([
+  ["result_1", "boats.example.com", "current operator bulletin"],
+  ["result_2", "boats.example.com", "current operator bulletin"],
+  [
+    "result_1",
+    "the service operator and its timetable",
+    "Monday ferry at 8 pm",
+  ],
+  ["result_1", "boats.example.com", "Monday ferry at 8 pm"],
+  ["result_1", "", "Monday ferry at 8 pm"],
+])(
+  "checks the publisher and the excerpt against the same in-scope record %#",
+  async (issuer, publisher, quote) => {
+    const second = search(
+      "Harbor Ferry operator service notice",
+      "different_fact",
+    );
+    simulate(
+      [
+        governed,
+        second,
+        single(
+          issuer,
+          quote,
+          "The operator says 7 pm.",
+          "direct",
+          "sets_terms",
+          publisher,
+        ),
+      ],
+      [report, reply(bulletin, [operator])],
+    );
+    expect(await converse(request, web)).not.toContain(
+      "The operator says 7 pm.",
+    );
+    expect(
+      plans[2].tools.find((t) => t.name === "weigh_sources")!.parameters
+        .properties.issuer.enum,
+    ).not.toContain("result_2");
+  },
+);
+
+it.each([
+  ["Local school newsletter", "Local school newsletter", false],
+  ["Local school newsletter", "Harbor Ferry", false],
+  ["Local school newsletter", "boats.example.com", false],
+  ["Harbor Ferry service bulletin", "Harbor Ferry service bulletin", true],
+] as const)(
+  "distinguishes the named authority from a story about it — %s / %s",
+  async (source, attribution, valid) => {
+    const fact = "Harbor Ferry operates until 8 pm.";
+    const answer = "Yes, the service runs until 8 pm.";
+    const named = call("research", {
+      ...JSON.parse(governed.arguments),
+      authority: "Harbor Ferry",
+    });
+    simulate(
+      [
+        named,
+        single("result_1", fact, answer, "direct", "sets_terms", attribution),
+      ],
+      [reply(source + " — " + fact, [operator])],
+    );
+    const result = await converse(request, web);
+    expect(result.includes(answer)).toBe(valid);
+    if (!valid) expect(result).toContain("couldn’t confirm this");
+    expect(tools(1)).toContain("research");
+  },
+);
+
+// Replay the actual misattribution from the isolated live planner test.
+// The follow-up choices are scripted to exercise the recovery boundary.
+const radioQuestion =
+  "What time does Westbrook Public Radio air its weekday local news roundup?";
+const radioSearch = call("research", {
+  ...JSON.parse(governed.arguments),
+  authority: "Westbrook Public Radio",
+  subject: "Westbrook Public Radio",
+  query: "weekday news roundup schedule",
+});
+const attribution = "The official Westbrook School District family newsletter";
+const broadcast =
+  "Westbrook Public Radio airs its weekday local news roundup at 6:15 pm local time.";
+const newsletter = reply(attribution + " — " + broadcast, [
+  "https://schools.westbrook.example.net/newsletter",
+]);
+const incorrect = single(
+  "result_1",
+  broadcast,
+  "6:15 pm local time",
+  "direct",
+  "maintains_record",
+  attribution,
+);
+const stationSearch = search(
+  "Westbrook Public Radio station program grid",
+  "cross_check_1",
+);
+
+it("gives a misattributed record one bounded opportunity to seek the actual issuer", async () => {
+  const schedule = reply(
+    "Westbrook Public Radio's current program grid lists its weekday local news roundup at 6:45 pm local time.",
+    ["https://westbrookradio.example.org/schedule"],
+  );
+  const corrected =
+    "The station's current schedule lists 6:45 pm. The newsletter has the wrong time.";
+  simulate(
+    [
+      radioSearch,
+      incorrect,
+      stationSearch,
+      finish("resolved", "at 6:15 pm", "at 6:45 pm", corrected, "result_2"),
+    ],
+    [newsletter, schedule],
+  );
+  const answer = await converse(radioQuestion, web);
+  expect(answer).toContain(corrected);
+  expect(searches).toHaveLength(2);
+  expect(plans[2].instructions).toContain("attribution did not establish");
+  expect(plans[2].instructions).not.toContain(attribution);
+  expect(plans[2].input).toEqual(plans[1].input);
+  expect(tools(2)).toContain("research");
+  expect(tools(2)).not.toContain("organize");
+});
+
+it("does not loop when the planner repeats a rejected attribution", async () => {
+  simulate([radioSearch, incorrect, incorrect, stationSearch], [newsletter]);
+  const answer = await converse(radioQuestion, web);
+  expect(answer).toContain("couldn’t confirm this");
+  expect(plans).toHaveLength(3);
+  expect(searches).toHaveLength(1);
+});
+
+it.each([2, 3])(
+  "respects the %i-read limit after a reprint of an indirect report",
+  async (cap) => {
+    const question =
+      "Does the standard day pass at Cedar Loop Ceramics in Denver cover firing one finished piece, or would that cost extra?";
+    const source = "A lifestyle newsletter's roundup of pottery studios";
+    const claim =
+      "The standard day pass at Cedar Loop Ceramics in Denver covers firing one finished piece at no extra charge.";
+    const answer =
+      "The studio's price list overrides the newsletter. Firing costs an extra $8.";
+    simulate(
+      [
+        call("research", {
+          ...JSON.parse(governed.arguments),
+          authority: "Cedar Loop Ceramics",
+          subject: "Cedar Loop Ceramics",
+          query: "Denver firing day pass",
+        }),
+        search("Cedar Loop Ceramics firing price list", "cross_check_1"),
+        single(
+          "result_1",
+          claim,
+          "Firing appears to be included.",
+          "direct",
+          "maintains_record",
+          source,
+        ),
+        search(
+          "Cedar Loop Ceramics original Denver pass terms",
+          "cross_check_2",
+        ),
+        finish(
+          "resolved",
+          "at no extra charge",
+          "costs an extra $8",
+          answer,
+          "result_3",
+        ),
+      ],
+      [
+        reply(source + " — " + claim, [
+          "https://artsjournal.example.net/roundup",
+        ]),
+        reply(
+          "A second guide reprints the same lifestyle newsletter's claim that the standard pass includes firing.",
+          ["https://artsjournal.example.net/syndicated"],
+        ),
+        reply(
+          "Cedar Loop Ceramics' current Denver day-pass terms explicitly exclude kiln firing. Firing one piece costs an extra $8.",
+          ["https://cedarloop.example.org/pricing"],
+        ),
+      ],
+    );
+    const result = await converse(
+      question + (cap === 2 ? " Use at most two searches." : ""),
+      web,
+    );
+    expect(searches).toHaveLength(cap);
+    expect(plans).toHaveLength(cap === 2 ? 3 : 5);
+    expect(result).not.toContain("Firing appears to be included.");
+    expect(result).toContain(cap === 2 ? "couldn’t confirm" : answer);
+  },
+);
+
+it.each(["Only one lookup.", "No second opinion.", "Don't retry."])(
+  "never reopens planning for a rejected publisher when limited — %s",
+  async (limit) => {
+    simulate([radioSearch, incorrect, stationSearch], [newsletter]);
+    const answer = await converse(radioQuestion + " " + limit, web);
+    expect(answer).toContain("couldn’t confirm this");
+    expect(plans).toHaveLength(2);
+    expect(searches).toHaveLength(1);
+  },
+);
+
+it("does not offer another search for a fabricated quote", async () => {
+  simulate(
+    [
+      radioSearch,
+      single(
+        "result_1",
+        "invented quote",
+        "6:15 pm",
+        "direct",
+        "maintains_record",
+        attribution,
+      ),
+      stationSearch,
+    ],
+    [newsletter],
+  );
+  const answer = await converse(radioQuestion, web);
+  expect(answer).toContain("couldn’t confirm this");
+  expect(plans).toHaveLength(2);
+  expect(searches).toHaveLength(1);
+});
+
+it("does not promote a withheld record into a positive answer", async () => {
+  const withheld =
+    "The operator notice says departure records are no longer public.";
+  simulate(
+    [
+      governed,
+      single(
+        "result_1",
+        "records are no longer public",
+        "Take the 8 pm ferry.",
+        "explicitly_withheld",
+      ),
+    ],
+    [reply(withheld, [operator])],
+  );
+  const result = await converse(request, web);
+  expect(result).toContain("couldn’t confirm");
+  expect(result).toContain(withheld);
+  expect(result).not.toContain("Take the 8 pm ferry");
+  expect(searches).toHaveLength(1);
+});
+
+it.each([
+  ["result_3", "The latest operator notice establishes 7 pm."],
+  ["result_2", "The port establishes 9 pm."],
+])(
+  "binds the decisive issuer and figures to the two cited observations — %s",
+  async (issuer, claim) => {
+    const unrelated = reply(
+      "The current operator bulletin lists 9 pm for a different route.",
+      [operator],
+    );
+    simulate(
+      [
+        first,
+        compare,
+        settle,
+        finish(
+          "resolved",
+          "undated guide",
+          "final Monday departure",
+          claim,
+          issuer,
+        ),
+      ],
+      [report, other, unrelated],
+    );
+    const answer = await converse(request, web);
+    expect(answer).not.toContain(claim);
+    expect(answer).toContain("couldn’t establish");
+  },
+);

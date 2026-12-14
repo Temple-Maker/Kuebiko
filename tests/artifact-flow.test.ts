@@ -159,7 +159,7 @@ it("resumes a brief on the signed reply, sends it once and traces only aggregate
   if (chrome) expect(bytes.toString("latin1")).toContain("/MediaBox");
   expect(sendMessage).toHaveBeenCalledTimes(3);
   expect(sendMessage.mock.calls[1][0].body).toEqual({
-    spaceId: pin.spaceId, senderId: pin.senderId, parentMessageId: id,
+    spaceId: pin.spaceId, senderId: pin.senderId,
     content: { type: "attachment", attachmentId: "uploaded" },
   });
   const outbound = read().messages.filter((m) => m.direction === "out");

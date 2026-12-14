@@ -50,7 +50,6 @@ const sent = {
   deletedAt: null,
   status: "dispatched",
   timestamps: { dispatchedAt: stamp },
-  parentMessageId: ctx.photonId,
   space: {
     ...identity,
     id: pin.spaceId,
@@ -107,7 +106,7 @@ beforeEach(() => {
   };
 });
 
-it("claims before upload, then replies to the signed inbound with only the pinned attachment", async () => {
+it("binds the signed inbound locally and sends the PDF once as a standalone attachment", async () => {
   const calls: { req: Request; body: string; rows: Message[] }[] = [];
   network.mockImplementation(async (input, init) => {
     const req = new Request(input, init);
@@ -162,7 +161,6 @@ it("claims before upload, then replies to the signed inbound with only the pinne
   expect(JSON.parse(reply.body)).toEqual({
     spaceId: pin.spaceId,
     senderId: pin.senderId,
-    parentMessageId: ctx.photonId,
     content: sent.content,
   });
   expect(claims()).toEqual([{ ...row, providerId: sent.id }]);
@@ -330,6 +328,7 @@ it.each([
   { id: "used" },
   { status: "failed" },
   { projectId: "other" },
+  { parentMessageId: ctx.photonId },
   { parentMessageId: "other" },
   { space: { ...sent.space, kind: "group" } },
   { space: { ...sent.space, id: "other" } },

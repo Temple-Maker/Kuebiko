@@ -141,30 +141,37 @@ const rehearsalGate = z.strictObject({
   messageHash: receiptHash,
 });
 
-async function practiceLike(
-  payload: unknown,
-  dir: string,
-  webhook: string,
-  attempt: "original" | "fresh",
-) {
+const correctionClaim = z.strictObject({
+  messageHash: receiptHash,
+  webhookHash: receiptHash,
+  at: z.int().positive(),
+});
+const correctionOutcome = z.strictObject({
+  messageHash: receiptHash,
+  applied: z.literal(true),
+  at: z.int().positive(),
+});
+const questionReceipt = z.strictObject({
+  messageHash: receiptHash,
+  providerId: id,
+  at: z.int().positive(),
+});
+
+// Both the signed handler and the notification worker must see the same
+// correction, question, owner and invitation, in that order.
+function practiceContext(dir: string, fresh: boolean) {
   const load = (name: string) =>
     fs.readFileSync(path.join(dir, name + ".json"), "utf8");
   const exists = (name: string) => fs.existsSync(path.join(dir, name + ".json"));
-  const event = reactionEnvelope.safeParse(payload).data;
-  if (!event || !webhook || !exists("practice-gate")) return;
-  const fresh = attempt === "fresh";
-  const claimName = fresh ? "practice-claim-2" : "practice-claim";
-  const resultName = fresh ? "practice-result-2" : "practice-result";
   const names = ["target", "claim", "outcome", "question", "practice-gate"];
   if (fresh) names.push("practice-gate-2");
   const raw = names.map(load);
-  const [initial, record, observed, asked, armed, renewed] = raw.map((s) =>
-    JSON.parse(s),
-  );
-  const t = target.parse(initial),
-    first = rehearsalGate.parse(armed),
-    g = fresh ? rehearsalGate.parse(renewed) : first;
-  const { object: m } = event.data;
+  const t = target.parse(JSON.parse(raw[0]));
+  const record = correctionClaim.parse(JSON.parse(raw[1]));
+  const observed = correctionOutcome.parse(JSON.parse(raw[2]));
+  const asked = questionReceipt.parse(JSON.parse(raw[3]));
+  const first = rehearsalGate.parse(JSON.parse(raw[4]));
+  const g = fresh ? rehearsalGate.parse(JSON.parse(raw[5])) : first;
   // A fresh invitation can use the verified correction only if the original
   // invitation expired unused. Never extend or rewrite its authorization.
   const unused = () => !exists("practice-claim") && !exists("practice-result");
@@ -198,14 +205,9 @@ async function practiceLike(
         t.retired?.includes(parent) ||
         sha(parent) === g.messageHash,
     ) ||
-    m.id === t.parent ||
-    m.id === first.parent ||
-    !receiptHash.safeParse(record.webhookHash).success ||
     [record, observed, asked].some(
       (row) => row.messageHash !== g.messageHash,
     ) ||
-    observed.applied !== true ||
-    ![record.at, observed.at, asked.at].every(Number.isSafeInteger) ||
     !(
       t.createdAt < record.at &&
       record.at <= observed.at &&
@@ -214,7 +216,36 @@ async function practiceLike(
       first.start < first.expires &&
       first.expires <= t.expiresAt &&
       t.expiresAt <= t.createdAt + 3_600_000
-    ) ||
+    )
+  )
+    return;
+  const unchanged = () =>
+    (!fresh || unused()) && names.every((name, i) => load(name) === raw[i]);
+  return {
+    t, first, g, record, binding, load, exists, unchanged,
+    suffix: t.expectedSuffix,
+  };
+}
+
+async function practiceLike(
+  payload: unknown,
+  dir: string,
+  webhook: string,
+  attempt: "original" | "fresh",
+) {
+  const event = reactionEnvelope.safeParse(payload).data;
+  if (!event || !webhook || !fs.existsSync(path.join(dir, "practice-gate.json")))
+    return;
+  const fresh = attempt === "fresh";
+  const context = practiceContext(dir, fresh);
+  if (!context) return;
+  const { t, first, g, record, binding, load, exists, unchanged, suffix } = context;
+  const claimName = fresh ? "practice-claim-2" : "practice-claim";
+  const resultName = fresh ? "practice-result-2" : "practice-result";
+  const { object: m } = event.data;
+  if (
+    m.id === t.parent ||
+    m.id === first.parent ||
     sha(m.id) === g.messageHash ||
     sha(webhook) === record.webhookHash ||
     exists(claimName) ||
@@ -232,22 +263,100 @@ async function practiceLike(
   const current = () =>
     load(claimName) === claim &&
     !exists(resultName) &&
-    (!fresh || unused()) &&
-    names.every((name, i) => load(name) === raw[i]) &&
+    unchanged() &&
     eligible(binding, event.data);
   const { simulateOnce } = await import("../autonomy/practice-submit");
   if (!current()) return;
-  const applied = await simulateOnce(t.expectedSuffix);
-  if (current())
-    publish(
-      dir,
-      resultName + ".json",
-      JSON.stringify({
-        ...marker,
-        at: Date.now(),
-        count: applied === true ? 1 : 0,
-      }),
-    );
+  const applied = await simulateOnce(suffix);
+  if (!current()) return;
+  publish(
+    dir,
+    resultName + ".json",
+    JSON.stringify({
+      ...marker,
+      at: Date.now(),
+      count: applied === true ? 1 : 0,
+    }),
+  );
+  if (fresh && applied === true) {
+    const { notifyPracticeSuccess } = await import("./practice-confirmation");
+    await notifyPracticeSuccess();
+  }
+}
+
+const practiceClaim = correctionClaim.extend({ questionHash: receiptHash });
+const practiceSuccess = practiceClaim.extend({ count: z.literal(1) });
+const confirmationClaim = "practice-confirmation-claim-2";
+const confirmation = "practice-confirmation-2";
+
+// The timer and webhook race for one durable notification claim. A timeout
+// leaves that claim in place even if no provider receipt was returned.
+export function claimPracticeConfirmation() {
+  const dir = path.join(config.dataDir, "field-rehearsal");
+  if (
+    !fs.existsSync(path.join(dir, "practice-result-2.json")) ||
+    fs.existsSync(path.join(dir, confirmationClaim + ".json")) ||
+    fs.existsSync(path.join(dir, confirmation + ".json"))
+  )
+    return;
+  const context = practiceContext(dir, true);
+  if (!context) return;
+  const { g, first, t, record, load, exists, unchanged } = context;
+  const input = load("practice-claim-2");
+  const output = load("practice-result-2");
+  const claim = practiceClaim.parse(JSON.parse(input));
+  const result = practiceSuccess.parse(JSON.parse(output));
+  const now = Date.now();
+  if (
+    claim.questionHash !== sha(g.parent) ||
+    claim.questionHash !== result.questionHash ||
+    claim.messageHash !== result.messageHash ||
+    claim.webhookHash !== result.webhookHash ||
+    claim.webhookHash === record.webhookHash ||
+    [g.messageHash, sha(t.parent), sha(first.parent), claim.questionHash].includes(
+      claim.messageHash,
+    ) ||
+    !(g.start < claim.at && claim.at <= result.at && result.at <= now && now < g.expires)
+  )
+    return;
+  const db = read();
+  const pin = db.photonSpace;
+  if (
+    !pin?.senderId || !pin.spaceId || !pin.personId ||
+    pin.senderId === pin.personId || pairing(db) !== g.owner ||
+    !config.photon.apiKey.trim() || !config.photon.webhookSecret.trim() ||
+    config.photon.mock || process.env.FAMILY_OFFLINE === "1"
+  )
+    return;
+  const marker = {
+    messageHash: claim.messageHash,
+    webhookHash: claim.webhookHash,
+    questionHash: claim.questionHash,
+    resultHash: sha(output),
+  };
+  const ticket = JSON.stringify({ ...marker, at: now });
+  publish(dir, confirmationClaim + ".json", ticket);
+  const current = () =>
+    load(confirmationClaim) === ticket &&
+    !exists(confirmation) &&
+    unchanged() &&
+    load("practice-claim-2") === input &&
+    load("practice-result-2") === output &&
+    pairing(read()) === g.owner;
+  if (!current() || Date.now() >= g.expires) return;
+  return {
+    senderId: pin.senderId,
+    spaceId: pin.spaceId,
+    questionHash: marker.questionHash,
+    save(providerId: string) {
+      if (!id.safeParse(providerId).success || !current()) return;
+      publish(
+        dir,
+        confirmation + ".json",
+        JSON.stringify({ ...marker, providerId, at: Date.now() }),
+      );
+    },
+  };
 }
 
 // Called after webhook signature verification, before recording any message.
@@ -265,6 +374,12 @@ export async function consumeRehearsal(
   const file = path.join(dir, "target.json");
   let raw: string;
   try {
+    const receipt = path.join(dir, confirmation + ".json");
+    if (
+      fs.existsSync(receipt) &&
+      JSON.parse(fs.readFileSync(receipt, "utf8"))?.providerId === parent
+    )
+      return true;
     // Keep even late, duplicate and non-reaction replies to this exact
     // question out of ordinary chat, including if the old records are gone.
     const freshGate = path.join(dir, "practice-gate-2.json");
