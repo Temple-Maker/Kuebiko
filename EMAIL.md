@@ -1,15 +1,37 @@
-# Test email with Florence
+# Email with Florence
 
-Use made-up details throughout this test. The dedicated inbox sends only to itself. The separate [personal tools](PERSONAL.md) support reviewed contacts and optional direct sends. Never put sensitive records, login details or payment information in a test.
+## Personal email on the paired phone
 
-## Try it by text
+Personal mail starts with a preview showing the exact recipient, subject and body. Check the details. Answer “yes” or “send it” within five minutes, or tap the native thumbs-up reaction on the current preview when reactions are enabled. “No” discards it. A typed emoji cannot approve a draft. An unrelated question, expired preview, changed recipient or reply to the wrong message can invalidate approval.
+
+| Try this with fictional details | What happens |
+| --- | --- |
+| “Who can you email?” | Lists names in the configured contact book. |
+| “Email Sam saying I am running late.” or “Email Sam: I am running late.” | Previews a message to the saved Sam. “Send email to Sam saying I am running late.” works too. |
+| “Email sam@example.org: I am running late.” or “Send email to sam@example.org saying I am running late.” | Previews mail to one literal address when direct email is enabled. Even an explicit send request needs a separate approval. |
+| “Send the draft to sam@example.org” | Previews the matching recent chat draft. Fill any missing details first. |
+| “Check my contact inbox” or “Read the latest email from Sam” | Shows short excerpts from authenticated messages from configured contacts. Links are hidden. |
+
+The [personal setup](PERSONAL.md) uses a paired phone, a managed Primitive sender, and either saved contacts in `KUEBIKO_CONTACTS` or `KUEBIKO_DIRECT_EMAIL=1` for one-off addresses. Direct mail supports plain text up to 1,000 characters. Keep links, attachments, sensitive records, credentials, payment details and additional recipients out of it. Primitive can block recipients. Only a delivery confirmation establishes delivery. Florence does not automatically retry an uncertain send. Ask for “email status” to inspect the separate **test inbox**.
+
+## Booking confirmations and calendar files
+
+“Email my booking confirmation” and “Export my appointment” use saved receipts. When both a real Cal.com receipt and a Bright Steps test receipt exist, choose “Cal.com” or “Bright Steps” in the next reply. If there are several upcoming Cal.com appointments, choose the displayed number. You can also say “Email my Cal.com booking confirmation” or “Export my Bright Steps appointment.”
+
+- For Cal.com, the paired phone previews a summary for the configured attendee address when direct email is enabled. Check the address carefully, especially for older receipts. New reservations also check the address against the original booking. The summary omits the provider’s private identifier.
+- “Email my Bright Steps booking confirmation” previews the latest verified test appointment for the dedicated test inbox, even when a Cal.com booking is also on file.
+- “Add my appointment to my calendar” gives you a private `.ics` file. Open the link in a browser signed in to Florence, then import the event. The file includes a duration only when recorded. Florence cannot sync later changes, cancel or reschedule a confirmed booking. Use the provider’s original confirmation for changes.
+
+## Try the dedicated test inbox
+
+Use made-up details throughout this test. The dedicated inbox sends only to itself. In the web chat, try “Draft an email to my test inbox saying Please confirm the visit.” Check the preview, then type exactly `send email` in lowercase or `discard email` to cancel. A web reply of “yes” does not send this draft. Both actions require the displayed preview to be the current one. After an interruption or a stale reply, type `email status` to review the pending draft again. This keeps the original five-minute expiry.
 
 | Example | What to check |
 | --- | --- |
 | What’s in my inbox? | The transport label, count and four most recent subjects. An empty inbox is valid. |
 | Read email 1 | Sender, date, subject and a quoted preview of the most recent arrival. Numbers change as mail arrives. |
 | Read the email about speech | The most recent subject matching “speech”, if present. |
-| Draft an email asking when the next appointment is available. | Check the recipient, subject and full proposed question. Nothing goes out yet. |
+| Draft an email to my test inbox asking when the next appointment is available. | Check the recipient, subject and full proposed question. Nothing goes out yet. |
 | Email status | Check the pending text or the last submission outcome. |
 | cancel email | Discard the draft if the wording needs a change. |
 | Draft an email saying Thursday at 4 works for us. | Review your own wording. A draft accepts up to 400 characters on one line. |
@@ -70,7 +92,8 @@ From the project root with dependencies installed, run the isolated fixture test
 
 ```sh
 TRACEROOT_ENABLED=false PHOTON_MOCK=1 PRIMITIVE_MOCK=1 FAMILY_OFFLINE=1 \
-  npx vitest run tests/mailbox.test.ts tests/mailbox-photon.test.ts tests/photon.test.ts tests/webhooks.test.ts tests/record.test.ts
+  npx vitest run tests/mailbox.test.ts tests/mailbox-photon.test.ts tests/photon.test.ts tests/webhooks.test.ts tests/record.test.ts \
+  tests/autonomy-mail.test.ts tests/contacts.test.ts tests/booking-follow-through.test.ts tests/calendar.test.ts
 ```
 
 These tests use temporary storage and simulate Primitive responses, including delivery failures and timeouts. They do not establish that a live workspace is configured. When tracing is enabled, the [mailbox spans](lib/mailbox/trace.ts) record the operation, mode and outcome. Message content, addresses, credentials and raw provider responses are excluded from these spans.

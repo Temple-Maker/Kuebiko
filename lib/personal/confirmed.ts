@@ -34,15 +34,19 @@ export function reservationSlot(eventTypeId: number, start: number) {
 
 // Missing is normal. An unreadable or malformed receipt must stop automatic
 // booking rather than make a potentially occupied slot look safe to submit.
-export function manualConfirmationStart(): number | undefined {
+function manualReceipt() {
   try {
     const file = join(config.dataDir, "cal-confirmation.json");
-    const saved = receipt.parse(JSON.parse(readFileSync(file, "utf8")));
-    return Date.parse(saved.start);
+    return receipt.parse(JSON.parse(readFileSync(file, "utf8")));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw Error("Could not verify the saved confirmation.");
   }
+}
+
+export function manualConfirmationStart(): number | undefined {
+  const saved = manualReceipt();
+  if (saved) return Date.parse(saved.start);
 }
 
 function provider() {
@@ -51,6 +55,8 @@ function provider() {
       .object({
         alias: providerName,
         eventTypeId: z.number().int().positive(),
+        attendeeEmail: z.email().max(254).optional(),
+        free: z.literal(true).optional(),
       })
       .parse(JSON.parse(process.env.KUEBIKO_CAL_EVENT || "{}"));
   } catch {
@@ -63,14 +69,77 @@ const completed = z.object({
   uid,
   slot: z.string(),
   start: z.number().int().positive().max(8_640_000_000_000_000),
+  length: z.number().int().positive().max(1440).optional(),
+  confirmedAt: z.number().int().positive().optional(),
+  attendeeHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 
-function summary(event: ReturnType<typeof provider>) {
-  if (!event) return;
-  const starts = new Set<number>();
+export type SavedReservation = {
+  id: string;
+  alias: string;
+  start: number;
+  length?: number;
+  confirmedAt?: number;
+  label: string;
+  attendeeEmail?: string;
+};
+
+// Rebuild a local receipt for display, export or email review. Never expose a
+// raw provider UID in a public URL, a calendar, or an email. Earlier receipts
+// don't all include a duration, so their files only include a start.
+export function savedReservations(event = provider()): SavedReservation[] {
+  if (!event) return [];
+  const saved = new Map<number, SavedReservation>();
+  function remember(
+    start: number,
+    uid: string,
+    length?: number,
+    confirmedAt?: number,
+    attendeeHash?: string,
+  ) {
+    if (
+      !event ||
+      start % 60_000 ||
+      !Number.isFinite(start) ||
+      (confirmedAt !== undefined && confirmedAt > start)
+    )
+      return;
+    const id = createHash("sha256")
+      .update(
+        JSON.stringify([
+          "Cal.com",
+          event.eventTypeId,
+          event.alias,
+          start,
+          uid,
+          length,
+          confirmedAt,
+        ]),
+      )
+      .digest("base64url");
+    const attendeeMatches =
+      attendeeHash === undefined ||
+      attendeeHash ===
+        createHash("sha256")
+          .update(JSON.stringify([event.attendeeEmail]))
+          .digest("hex");
+    saved.set(start, {
+      id,
+      start,
+      length,
+      confirmedAt,
+      alias: event.alias,
+      label: stamp.format(start),
+      attendeeEmail:
+        event.free && attendeeMatches ? event.attendeeEmail : undefined,
+    });
+  }
   try {
-    const manual = manualConfirmationStart();
-    if (manual !== undefined) starts.add(manual);
+    const manual = manualReceipt();
+    if (manual) remember(Date.parse(manual.start), manual.uid, manual.length);
   } catch {
     // Independent accepted claims can still be shown.
   }
@@ -82,13 +151,24 @@ function summary(event: ReturnType<typeof provider>) {
         claim &&
         claim.slot === reservationSlot(event.eventTypeId, claim.start)
       )
-        starts.add(claim.start);
+        remember(
+          claim.start,
+          claim.uid,
+          claim.length,
+          claim.confirmedAt,
+          claim.attendeeHash,
+        );
     }
   } catch {
     // Keep a valid standalone receipt even if the ledger cannot be read.
   }
-  if (!starts.size) return;
-  const sorted = [...starts].sort((a, b) => a - b);
+  return [...saved.values()].sort((a, b) => a.start - b.start);
+}
+
+function summary(event: ReturnType<typeof provider>) {
+  if (!event) return;
+  const sorted = savedReservations(event).map((row) => row.start);
+  if (!sorted.length) return;
   const now = Date.now();
   const upcoming = sorted.filter((t) => t >= now);
   const shown = upcoming.length ? upcoming.slice(0, 3) : sorted.slice(-1);

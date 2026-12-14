@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { draftContext, missingDraftAddress, recentDraft, repeatDraft } from "@/lib/autonomy/draft-context";
+import { personal } from "@/lib/personal";
 import type { Context } from "@/lib/autonomy/state";
 import { config } from "@/lib/config";
 import { read, update, type Message } from "@/lib/store";
@@ -205,6 +206,37 @@ it("keeps web edits local and starts a new brief without old names or other chat
   expect(draftContext(next, add("in", next, "console"))?.input).toEqual([{ role: "user", content: next }]);
   expect(recentDraft(send, add("in", send, "console"))).toBeUndefined();
 });
+
+it.each(["photon", "console"] as const)("shows a named draft from %s but never imports a sendable draft", async source => {
+  vi.stubEnv("APP_TOKEN", "protected-test-chat");
+  const destination = source === "photon" ? "console" : "photon";
+  const text = source === "photon" ? "Show me the draft from my phone" : "Show my draft from the web chat";
+  add("in", request, source);
+  add("out", question, source);
+  add("in", topic, source);
+  add("out", draft, source);
+  const reply = await personal(text, add("in", text, destination));
+  expect(reply).toBe(draft);
+  add("out", reply!, destination);
+  expect(recentDraft(send, add("in", send, destination))).toBeUndefined();
+});
+
+it.each(["private", "unpaired", "expired", "forgotten", "unprotected", "addressed"])(
+  "does not transfer a %s phone draft", async reason => {
+    vi.stubEnv("APP_TOKEN", "protected-test-chat");
+    write();
+    if (reason === "private") update(db => { db.messages.at(-1)!.privateKind = "media"; });
+    if (reason === "unpaired") update(db => { db.photonSpace!.personId = "another"; });
+    if (reason === "expired") vi.setSystemTime(Date.now() + 30 * 60_000);
+    if (reason === "forgotten") add("in", "Forget my preferences", "console");
+    if (reason === "unprotected") vi.stubEnv("APP_TOKEN", "");
+    if (reason === "addressed") add("in", send);
+    const text = "Show me the draft from my phone";
+    const reply = await personal(text, add("in", text, "console"));
+    expect(reply).toContain("couldn’t find");
+    expect(reply).not.toMatch(/dinner|@/i);
+  },
+);
 
 it.each(["Send it", "Yes", "Send email", "Show me my latest email", "Make a reservation",
   "Update my profile", "Call my friend", "Can you send me the updated email and forward it to Sam?",

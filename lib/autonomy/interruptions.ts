@@ -349,13 +349,20 @@ export function handleWebTurn(
   const resume = resumeRequest.test(s);
   if (!waiting) return review || resume ? status.detail : undefined;
   const singleLine = !/[\p{C}\p{Zl}\p{Zp}]/u.test(text);
-  const approve = site && singleLine && siteYes.test(s);
+  const finalReview = !site && status.review;
+  const confirm =
+    finalReview === "book"
+      ? /^(?:please )?confirm (?:the |my |this )?booking[.!]?$/i
+      : /^(?:please )?submit (?:the |my |this )?form[.!]?$/i;
+  const approve =
+    singleLine && (site ? siteYes.test(s) : !!finalReview && confirm.test(s));
   const decline = singleLine && (fieldNo || (site && siteNo.test(s)));
   const hold = holdRequest.test(s);
-  const value = site ? undefined : fieldValue(text.trim(), status.detail);
+  const value =
+    site || finalReview ? undefined : fieldValue(text.trim(), status.detail);
   const unrelated =
     !review && !resume && !hold && !approve && !decline && value === undefined;
-  if (unrelated && !site) return;
+  if (unrelated && !site && !finalReview) return;
   if (exists("claimed")) return claimed;
   if (exists("stop")) return stopped;
   if (
@@ -392,6 +399,11 @@ export function handleWebTurn(
     return "I’m already working on your answer.";
   // Other tools (e.g. the task list) can reply before controlWeb is reached.
   // A bare yes to that later turn must not choose an older site proposal.
+  if (finalReview && unrelated) {
+    // A generic yes and an answer to another question are never a submission.
+    if (singleLine && siteYes.test(s)) return status.detail;
+    return;
+  }
   if (hold || unrelated) {
     save(dir, "held", q);
     if (hold || cancel || /^(?:yes|no|okay|sure|yep|nope|yeah)\b/i.test(s))
@@ -416,13 +428,23 @@ export function handleWebTurn(
     latest.status.at !== status.at ||
     latest.status.detail !== status.detail ||
     latest.status.host !== status.host ||
+    latest.status.review !== status.review ||
     Date.now() >= expires ||
     exists("stop") ||
     exists("claimed")
   )
     return stale;
-  if ((phone || site) && !matchesQuestion()) return stale;
+  if ((phone || site || finalReview) && !matchesQuestion()) return stale;
   if (fieldNo && decline) return stop();
+  if (finalReview) {
+    if (!approve || (!phone && ctx.webReviewId !== q)) return stale;
+    const channel = phone ? "photon" : "console";
+    const prompt = read()
+      .messages.filter((m) => m.channel === channel)
+      .at(-2);
+    if (prompt?.text !== status.detail) return stale;
+    return publishAnswer(dir, q, "approve-" + finalReview);
+  }
   if (site) {
     if (
       (!approve && !decline) ||

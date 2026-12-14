@@ -20,7 +20,7 @@ import { mailbox, sameInbox } from "../mailbox/state";
 import { read, update, type DB, type Message } from "../store";
 import { manualConfirmationStart, reservationSlot } from "./confirmed";
 import { affirmative } from "./reservation";
-import { matchesInbound, pairing } from "./tasks";
+import { canScheduleFromWeb, matchesInbound, pairing } from "./tasks";
 
 type Candidate = { key: string; due: number; expires: number; body: string };
 type Ledger = DB & {
@@ -828,7 +828,8 @@ export function proactiveCandidates(): Candidate[] {
     );
   });
 
-  // A single gentle prompt for the oldest open phone task. Explicit timed
+  // Only a paired message or a task signed in through the web reminder flow
+  // qualifies. The nudge never includes the task contents. Explicit timed
   // reminders have their own scheduler and are never replayed here.
   optional(() => {
     const task = db.personal?.tasks.find(
@@ -838,7 +839,11 @@ export function proactiveCandidates(): Candidate[] {
         t.source &&
         t.createdAt <= now &&
         now < t.createdAt + 3 * day &&
-        db.messages.some((m) => digest(m.id) === t.source && inbound(m)),
+        db.messages.some((m) =>
+          (digest(m.id) === t.source && inbound(m)) ||
+          (m.channel === "console" && m.direction === "in" &&
+            !m.privateKind && !m.failed && /^web_[a-f0-9]{12}$/.test(m.id) &&
+            digest("console:" + m.id) === t.source && canScheduleFromWeb(db))),
     );
     if (task)
       add(

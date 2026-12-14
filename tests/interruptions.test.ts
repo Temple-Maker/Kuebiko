@@ -437,3 +437,130 @@ it.each([
     unchanged(dir);
   }
 });
+
+function finalReview(by: "web" | "photon", kind: "submit" | "book" | "fill") {
+  const action = kind === "book" ? "Confirm booking" : "Submit form";
+  const detail =
+    "Ready for review at " +
+    host +
+    ". Nothing has been submitted. Reply “" +
+    action +
+    "” to proceed.";
+  const { dir, parent } = waiting(field, detail);
+  save(dir, "status.json", { ...current()!.status, review: kind });
+  if (by === "web") {
+    save(root(), "current.json", { ...current()!.meta, by });
+    update((db) => {
+      const prompt = db.messages.at(-1)!;
+      prompt.channel = "console";
+      delete prompt.providerId;
+      delete prompt.mocked;
+    });
+  }
+  return { dir, parent, action, detail };
+}
+
+function webTurn(text: string, webReviewId?: string) {
+  update((db) =>
+    db.messages.push({
+      id: randomUUID(),
+      text,
+      direction: "in",
+      channel: "console",
+      at: new Date().toISOString(),
+    }),
+  );
+  return handleWebTurn(text, { by: "web", webReviewId }, controls);
+}
+
+it.each(["fill", "submit", "book"] as const)(
+  "requires the current web review and exact user action before consuming %s once",
+  (kind) => {
+    const { dir, action, detail } = finalReview("web", kind);
+    expect(webTurn("yes", field)).toBe(detail);
+    unchanged(dir);
+    outbound(detail, { channel: "console" });
+    expect(webTurn(action, field)).toMatch(/continue/);
+    expect(get(dir, "answer-" + field)).toBe("approve-" + kind);
+    fs.unlinkSync(path.join(dir, "answer-" + field));
+    outbound(detail, { channel: "console" });
+    expect(webTurn(action, field)).toMatch(/already/);
+    expect(fs.existsSync(path.join(dir, "answer-" + field))).toBe(false);
+    expect(controls.start).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  "missing ID",
+  "stale ID",
+  "expired",
+  "changed prompt",
+  "other action",
+  "conditional",
+  "other channel",
+])("rejects a web submission review with %s", (reason) => {
+  const { dir, action } = finalReview("web", "submit");
+  const id =
+    reason === "missing ID"
+      ? undefined
+      : reason === "stale ID"
+        ? randomUUID()
+        : field;
+  if (reason === "expired") vi.setSystemTime(current()!.status.at + 240_000);
+  if (reason === "changed prompt")
+    outbound("Should I submit a different form?", { channel: "console" });
+  if (reason === "other channel") turn(action);
+  else {
+    const reply = webTurn(
+      reason === "other action"
+        ? "Confirm booking"
+        : reason === "conditional"
+          ? "Submit form if it’s free"
+          : action,
+      id,
+    );
+    if (reason === "expired") expect(reply).toMatch(/expired/);
+  }
+  unchanged(dir);
+});
+
+it.each(["web", "photon"] as const)(
+  "declines a %s review and keeps later approvals from reaching the worker",
+  (by) => {
+    const { dir, parent, action } = finalReview(by, "fill");
+    const respond = (text: string) =>
+      by === "web" ? webTurn(text, field) : turn(text, parent);
+    expect(respond("No thanks")).toMatch(/stop/);
+    expect(get(dir, "stop")).toBe(true);
+    respond(action);
+    expect(get(dir, "answer-" + field)).toBeUndefined();
+    expect(controls.start).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["fill", "submit", "book"] as const)(
+  "binds %s to the latest signed phone review and never treats a generic yes as approval",
+  (kind) => {
+    const { dir, detail, action, parent } = finalReview("photon", kind);
+    expect(turn("yes", parent)).toBe(detail);
+    unchanged(dir);
+    outbound(detail);
+    turn(action, parent);
+    unchanged(dir);
+    const currentParent = outbound(detail);
+    expect(turn(action, currentParent)).toMatch(/continue/);
+    expect(get(dir, "answer-" + field)).toBe("approve-" + kind);
+    expect(controls.start).not.toHaveBeenCalled();
+  },
+);
+
+it("expires the final review at its original deadline even after redisplay", () => {
+  const { dir, detail, action } = finalReview("photon", "submit");
+  const deadline = current()!.status.at + 240_000;
+  vi.setSystemTime(deadline - 1);
+  expect(turn("web task status")).toBe(detail);
+  const parent = outbound(detail, { at: new Date().toISOString() });
+  vi.setSystemTime(deadline);
+  expect(turn(action, parent)).toMatch(/expired/);
+  unchanged(dir);
+});

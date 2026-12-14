@@ -5,7 +5,14 @@ import {
   isWebStatusQuestion,
   webStatusFallback,
 } from "./autonomy/web-recap";
-import { converse, requestedDocument } from "./autonomy/assistant";
+import {
+  converse,
+  requestedDocument,
+  longWebReply,
+} from "./autonomy/assistant";
+import { assistantHelp } from "./personal/capabilities";
+import { controlWeb } from "./autonomy/jobs";
+import { numericSummary } from "./personal/numeric-request";
 import { recoverExpiredRuns } from "./care/recovery";
 import { handleFeedback } from "./agent/feedback";
 import { handleMailText, handleMailReply } from "./mailbox";
@@ -26,6 +33,9 @@ export async function handleInboundText(
   context: {
     sentAt?: string;
     approvalId?: string;
+    webReminderId?: string;
+    webMailId?: string;
+    webReviewId?: string;
     photonId?: string;
     parentMessageId?: string;
   } = {},
@@ -35,6 +45,9 @@ export async function handleInboundText(
   const photonId = by === "photon" ? context.photonId : undefined;
   const origin = {
     by,
+    webReminderId: context.webReminderId,
+    webMailId: context.webMailId,
+    webReviewId: context.webReviewId,
     sentAt: context.sentAt,
     photonId,
     parentMessageId: context.parentMessageId,
@@ -51,11 +64,35 @@ export async function handleInboundText(
     !currentPhonePrompt(read(), context.parentMessageId, context.sentAt)
   )
     return "That reply was to an earlier message. I left the current request alone.";
-  if (process.env.KUEBIKO_AUTONOMY === "1" && /^help[.!?]?$/i.test(text))
-    return "Tell me what you need. I can help plan an outing, look up openings, work on a public form, send email, or keep track of things. I’ll ask when I need an answer. I can also turn notes into a PDF. Purchases are off. Bright Steps is the test clinic.";
+  if (
+    process.env.KUEBIKO_AUTONOMY === "1" &&
+    /^(?:help|what can you do(?: for me)?(?: here)?(?: in (?:the )?web chat)?)[.!?]?$/i.test(
+      text,
+    )
+  )
+    return assistantHelp(by);
+  const summary = numericSummary(text);
+  if (summary) return summary;
   if (by === "photon") {
     const draft = await handleMailReply(text, origin);
     if (draft !== undefined) return draft;
+  }
+  // A reply from a review button can never start a different job, even
+  // when the worker closed or the owner has since moved to another task.
+  if (
+    by === "web" &&
+    context.webReviewId &&
+    /^(?:please )?(?:submit (?:the |my |this )?form|confirm (?:the |my |this )?booking)[.!]?$/i.test(
+      text,
+    )
+  ) {
+    const response =
+      process.env.KUEBIKO_AUTONOMY === "1"
+        ? controlWeb(text, origin)
+        : undefined;
+    return (
+      response ?? "That review is no longer current. I didn’t use this reply."
+    );
   }
   const sources = sourceReply(text, origin);
   if (sources !== undefined) return sources;
@@ -71,8 +108,7 @@ export async function handleInboundText(
     const document = await requestedDocument(text, origin);
     if (document !== undefined) return document;
   }
-  if (by === "web" && text.length > 500)
-    return "I can organize longer notes into a one-pager or meeting brief. What would you like me to make?";
+  if (by === "web" && text.length > 500) return longWebReply(text);
   const result = await personal(text, origin);
   if (result !== undefined) return result;
   if (useConversation(text)) return converse(text, origin);
@@ -173,7 +209,10 @@ export async function handleInboundText(
     db.careDialog?.stage === "details" &&
     !db.runs.some((r) => !r.endedAt) &&
     !reply?.id &&
-    !context.approvalId &&
+    (!context.approvalId ||
+      (by === "web" &&
+        context.approvalId === "unbound" &&
+        !db.careDialog.photonRequestIds)) &&
     /^(?:yes|ok)[.!]?$/i.test(text);
   if (reply && !suggestedNote) {
     const pending = db.approvals.filter(

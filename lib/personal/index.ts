@@ -7,7 +7,10 @@ import { handleMachineText } from "./machine";
 import { handleContactText } from "./contacts";
 import { handleCalendarText } from "./calendar";
 import { handleDirectMail } from "../autonomy/mail";
+import { handleBookingMailText } from "../mailbox";
+import { assistantHelp } from "./capabilities";
 import { reviewRecentEmail } from "../autonomy/draft-review";
+import { showOtherDraft } from "../autonomy/draft-context";
 import { handleResearchText } from "./research";
 import { handleAvailabilityText } from "./availability";
 import { handleReservationText } from "./reservation";
@@ -22,7 +25,7 @@ export async function personal(text: string, ctx: Context) {
   if (!["photon", "web"].includes(ctx.by)) return;
   const offered = handleOfferText(text, ctx);
   if (offered !== undefined) return offered;
-  const draft = reviewRecentEmail(text, ctx);
+  const draft = showOtherDraft(text, ctx) ?? reviewRecentEmail(text, ctx);
   if (draft !== undefined) return draft;
   const callback = handleCallbackUpdate(text, ctx);
   if (callback !== undefined) return callback;
@@ -33,7 +36,7 @@ export async function personal(text: string, ctx: Context) {
   const task = await handleTaskText(text, ctx);
   if (task !== undefined) return task;
   if (/^personal tools[?.!]?$/i.test(text))
-    return "Ask me to plan an outing, research a public question, keep a list, remind you by iMessage, check availability, work on a public form, or email someone. I’ll tell you if I need an answer or sign-in. I can’t make purchases.";
+    return assistantHelp(ctx.by);
   const confirmed = handleConfirmedText(text);
   if (confirmed !== undefined) return confirmed;
   if (/^my appointments[.?!]?$/i.test(text)) {
@@ -51,10 +54,11 @@ export async function personal(text: string, ctx: Context) {
   const ack = handleInboxText(text, ctx);
   if (ack !== undefined) return ack;
   for (const action of [
+    () => handleBookingMailText(text, ctx),
     () => handleDirectMail(text, ctx),
     () => handleContactText(text, ctx),
     () => handleReservationText(text, ctx),
-    () => handleCalendarText(text),
+    () => handleCalendarText(text, ctx),
     () => handleMachineText(text),
     () => handleResearchText(text, !!(process.env.KUEBIKO_AUTONOMY === "1" && process.env.OPENAI_API_KEY)),
     () => handleAvailabilityText(text, ctx),

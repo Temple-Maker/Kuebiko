@@ -167,6 +167,9 @@ type Claim = {
   parentId?: string;
   start?: number;
   uid?: string;
+  length?: number;
+  confirmedAt?: number;
+  attendeeHash?: string;
 };
 type Ledger = DB & {
   calReservations?: {
@@ -543,8 +546,7 @@ function begin(
     preview === undefined &&
     /^cancel reservation(?: draft)?[.!]?$/i.test(text)
   ) {
-    if (!draft)
-      return "No draft is open. Check Cal.com for any submitted booking.";
+    if (!draft) return manageBooking;
     delete log.draft;
     return declined;
   }
@@ -761,6 +763,9 @@ async function book(check: Check, event: Event) {
     )
       return uncertain;
     claim.uid = uid;
+    claim.length = event.lengthInMinutes;
+    claim.confirmedAt = Date.now();
+    claim.attendeeHash = hash(s.attendeeEmail);
     return `Cal.com confirmed your booking with ${s.alias} for ${display.format(start)}. Reference ${uid}.`;
   });
 }
@@ -875,11 +880,43 @@ async function runReservation(
   }
 }
 
+const manageBooking =
+  "I can’t cancel or reschedule a confirmed booking here. Use the link in your Cal.com confirmation or contact the provider. I haven’t changed anything.";
+
 export async function handleReservationText(
   text: string,
   context: Context,
 ): Promise<string | undefined> {
   text = text.trim();
+  // Keep the explicit draft withdrawal on the existing signed path. It
+  // also supersedes an in-flight availability check before a preview exists.
+  if (
+    context.by === "photon" &&
+    /^cancel reservation(?: draft)?[.!]?$/i.test(text)
+  )
+    return runReservation(text, context);
+  const change =
+    /^(?:(?:can|could|would|will) you )?(?:please )?(cancel|move|change|reschedule) (?:(?:my|the|this|that) )?(?:(confirmed|cal(?:\.com)?|real) )?(?:appointment|reservation|meeting|booking|visit)((?: (?:with|to|for) .+)?)[.?!]?$/i.exec(
+      text,
+    );
+  if (change && !/\bbright steps\b/i.test(text)) {
+    const db: Ledger = read();
+    if (!db.careDialog && !db.runs.some((r) => !r.endedAt)) {
+      const pending = db.calReservations?.draft;
+      if (
+        pending &&
+        Date.now() < pending.when + ttl &&
+        !change[2] &&
+        !change[3] &&
+        context.by === "photon"
+      ) {
+        if (change[1].toLowerCase() === "cancel")
+          return runReservation(text, context, undefined, "no");
+        return "Nothing is booked yet. Ask me to book with the provider again to choose a different time.";
+      }
+      return manageBooking;
+    }
+  }
   if (context.by === "photon") {
     const request = bookingRequest(text);
     const s = request && configured();

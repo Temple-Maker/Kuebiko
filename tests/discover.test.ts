@@ -156,6 +156,7 @@ it("does not pass through unrelated, sponsored or action-bearing titles", async 
 });
 
 it("shares research opt-in and quota, including provider failures", async () => {
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", "5");
   vi.stubEnv("KUEBIKO_WEB_SEARCH", "0");
   expect(await discoverSite(library)).toBeUndefined();
   expect(network).not.toHaveBeenCalled();

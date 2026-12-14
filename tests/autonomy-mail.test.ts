@@ -7,7 +7,8 @@ import { POST } from "@/app/api/photon/webhook/route";
 import { recordPhotonInbound } from "@/lib/adapters/photon";
 import { handleDirectMail, sendDirectedMail } from "@/lib/autonomy/mail";
 import { config } from "@/lib/config";
-import { update } from "@/lib/store";
+import { read, update } from "@/lib/store";
+import { handleContactText } from "@/lib/personal/contacts";
 
 const address = "person@contacts.example";
 const command = "send email to " + address + " saying Thank you";
@@ -93,16 +94,45 @@ function inbound(text: string) {
   return { by: "photon", photonId, sentAt };
 }
 
+// Simulate the accepted preview being delivered and a separate, fresh
+// signed reply. A valid proposal by itself must never contact Primitive.
+async function approve(
+  source: ReturnType<typeof inbound>,
+  preview: string | undefined,
+) {
+  expect(preview).toContain("To: " + address);
+  expect(preview).toContain("Should I send this email?");
+  expect(network).not.toHaveBeenCalled();
+  const providerId = randomUUID();
+  update((db) =>
+    db.messages.push({
+      id: randomUUID(),
+      providerId,
+      replyTo: source.photonId,
+      direction: "out",
+      channel: "photon",
+      text: preview!,
+      mocked: false,
+      at: new Date().toISOString(),
+    }),
+  );
+  const reply = { ...inbound("yes"), parentMessageId: providerId };
+  const result = await handleContactText("yes", reply);
+  await handleContactText("yes", reply);
+  return result;
+}
+
 it.each([
   [command, "Thank you"],
   ["email " + address + ": Thank you, Sam!", "Thank you, Sam!"],
 ])("sends only the requested plain text once for %s", async (text, body) => {
   const context = inbound(text);
-  await Promise.all([
+  const [review] = await Promise.all([
     handleDirectMail(text, context),
     handleDirectMail(text, context),
   ]);
   await handleDirectMail(text, context);
+  await approve(context, review);
   expect(network).toHaveBeenCalledTimes(1);
   const [url, init] = network.mock.calls[0];
   expect(url).toBe("https://api.primitive.dev/v1/send-mail");
@@ -190,10 +220,11 @@ it("checks a signed Photon webhook and ignores tampering, another person and red
   expect((await post("first", "pilot-person", true)).status).toBe(401);
   expect(network).not.toHaveBeenCalled();
   expect((await post("first", "pilot-person")).status).toBe(200);
-  expect(network).toHaveBeenCalledTimes(1);
+  expect(read().messages.at(-1)?.text).toContain("Should I send this email?");
   expect((await post("first", "pilot-person")).status).toBe(200);
   expect((await post("second", "different-person")).status).toBe(200);
-  expect(network).toHaveBeenCalledTimes(1);
+  expect(read().messages.filter((m) => m.direction === "out")).toHaveLength(1);
+  expect(network).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -247,7 +278,7 @@ it.each([
     if (change === "direction") record.direction = "out";
     if (change === "record age") record.at = old;
   });
-  await handleDirectMail(command, ctx);
+  expect(await handleDirectMail(command, ctx)).not.toContain("Should I send");
   expect(network).not.toHaveBeenCalled();
 });
 
@@ -259,7 +290,9 @@ it.each([
 ])(
   "does not send a multi-recipient or restricted message (%s)",
   async (text) => {
-    await handleDirectMail(text, inbound(text));
+    expect(await handleDirectMail(text, inbound(text))).not.toContain(
+      "Should I send",
+    );
     expect(network).not.toHaveBeenCalled();
   },
 );
@@ -269,7 +302,7 @@ it("does not retry a timeout or expose transport details", async () => {
     new DOMException("private transport detail", "TimeoutError"),
   );
   const ctx = inbound(command);
-  const reply = await handleDirectMail(command, ctx);
+  const reply = await approve(ctx, await handleDirectMail(command, ctx));
   expect(reply).toBeTruthy();
   expect(reply).not.toContain("private transport detail");
   await handleDirectMail(command, ctx);
@@ -289,7 +322,7 @@ it("explains a provider restriction without returning the raw response or retryi
     ),
   );
   const ctx = inbound(command);
-  const reply = await handleDirectMail(command, ctx);
+  const reply = await approve(ctx, await handleDirectMail(command, ctx));
   expect(reply).toMatch(/permission|restrict|allow|declin|limit|block|denied/i);
   expect(reply).not.toContain("private provider detail");
   await handleDirectMail(command, ctx);
@@ -313,7 +346,10 @@ it.each([
   ],
 ])("accepts user-directed wording for %s → %s", async (text, body) => {
   const ctx = inbound(text);
-  const result = await sendDirectedMail(text, ctx, address, body);
+  const result = await approve(
+    ctx,
+    await sendDirectedMail(text, ctx, address, body),
+  );
   expect(result).toMatch(/confirmed delivery/);
   expect(network).toHaveBeenCalledTimes(1);
   expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toMatchObject({
@@ -333,10 +369,16 @@ it.each([
 ])("refuses to change the meaning of %s", async (brief, proposed) => {
   const text =
     "Please compose and send an email to " + address + " telling them " + brief;
-  await sendDirectedMail(text, inbound(text), address, proposed);
+  expect(
+    await sendDirectedMail(text, inbound(text), address, proposed),
+  ).not.toContain("Should I send");
   expect(network).not.toHaveBeenCalled();
   const original = brief + ".";
-  await sendDirectedMail(text, inbound(text), address, original);
+  const source = inbound(text);
+  await approve(
+    source,
+    await sendDirectedMail(text, source, address, original),
+  );
   expect(network).toHaveBeenCalledTimes(1);
   expect(JSON.parse(String(network.mock.calls[0][1]?.body)).body_text).toBe(
     original,
@@ -353,11 +395,14 @@ it.each(["timeout", "declined"])(
     else network.mockResolvedValueOnce(new Response(null, { status: 403 }));
 
     const first = inbound(compose);
-    const result = await sendDirectedMail(
-      compose,
+    const result = await approve(
       first,
-      address,
-      "Thank you for your help!",
+      await sendDirectedMail(
+        compose,
+        first,
+        address,
+        "Thank you for your help!",
+      ),
     );
     expect(result).not.toMatch(/confirmed delivery/i);
     expect(network).toHaveBeenCalledTimes(1);
@@ -371,7 +416,7 @@ it.each(["timeout", "declined"])(
       address,
       "Thanks for your help!",
     );
-    expect(reply).not.toMatch(/confirmed delivery/i);
+    expect(reply).toMatch(/already saw/);
     expect(network).toHaveBeenCalledTimes(1);
   },
 );
@@ -409,7 +454,9 @@ it.each([
   ["yes", "Thank you"],
 ])("refuses a tool proposal outside the request (%s)", async (text, body) => {
   const ctx = inbound(text);
-  await sendDirectedMail(text, ctx, address, body);
+  expect(await sendDirectedMail(text, ctx, address, body)).not.toContain(
+    "Should I send",
+  );
   expect(network).not.toHaveBeenCalled();
 });
 
@@ -421,10 +468,14 @@ it("binds tool proposals to the same phone, original text and single literal rec
   await sendDirectedMail(command, ctx, "other@contacts.example", "Thank you");
   await sendDirectedMail(compose, ctx, address, "Thank you for your help!");
   expect(network).not.toHaveBeenCalled();
-  await Promise.all([
+  const reviews = await Promise.all([
     handleDirectMail(command, ctx),
     sendDirectedMail(command, ctx, address, "Thank you"),
   ]);
+  await approve(
+    ctx,
+    reviews.find((value) => value?.includes("Should I send")),
+  );
   expect(network).toHaveBeenCalledTimes(1);
   const file = path.join(config.dataDir, "direct-mail.json");
   const journal = fs.readFileSync(file, "utf8");
@@ -466,7 +517,7 @@ it.each([
         }),
   );
   const ctx = inbound(command);
-  const result = await handleDirectMail(command, ctx);
+  const result = await approve(ctx, await handleDirectMail(command, ctx));
   expect(result).not.toMatch(/confirmed delivery/i);
   if (status === "gate_denied") expect(result).toMatch(/blocked/);
   await sendDirectedMail(command, ctx, address, "Thank you");
@@ -483,19 +534,21 @@ it("refuses malformed, ambiguous or stale records and a busy or unreadable claim
     "email " + address + ": Hello\u200bworld",
     "email " + address + ": Hey\r\nSubject: injected",
   ]) {
-    expect(await handleDirectMail(text, inbound(text))).toBeTruthy();
+    expect(await handleDirectMail(text, inbound(text))).not.toContain(
+      "Should I send",
+    );
   }
   const old = inbound(command);
   vi.setSystemTime(Date.now() + 300_000);
-  await handleDirectMail(command, old);
+  expect(await handleDirectMail(command, old)).not.toContain("Should I send");
   const ctx = inbound(command);
   const file = path.join(config.dataDir, "direct-mail.json");
   fs.mkdirSync(file + ".lock");
-  await handleDirectMail(command, ctx);
+  expect(await handleDirectMail(command, ctx)).not.toContain("Should I send");
   fs.rmdirSync(file + ".lock");
   fs.writeFileSync(file, "malformed");
-  await handleDirectMail(command, ctx);
+  expect(await handleDirectMail(command, ctx)).not.toContain("Should I send");
   fs.writeFileSync(file, "[{}]");
-  await handleDirectMail(command, ctx);
+  expect(await handleDirectMail(command, ctx)).not.toContain("Should I send");
   expect(network).not.toHaveBeenCalled();
 });

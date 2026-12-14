@@ -4,6 +4,7 @@ import type { Context } from "../autonomy/state";
 import { config } from "../config";
 import { read, update } from "../store";
 import { pairing } from "./tasks";
+import { numericSummary } from "./numeric-request";
 
 const lifetime = 60 * 60_000;
 const logKey = randomBytes(32);
@@ -14,6 +15,7 @@ const guidance = "Please share a full Apple or Google Maps link with coordinates
 // Detection is intentionally broader than consent. Even an unsupported,
 // forwarded or malformed pin must stay out of ordinary chat and model inputs.
 export function isLocationText(input: string) {
+  if (numericSummary(input)) return false;
   const text = input.trim().normalize("NFKC")
     .replace(/%2c/gi, ",").replace(/%20/gi, " ").replace(/\s+/g, " ");
   const value = self.exec(text)?.[1];

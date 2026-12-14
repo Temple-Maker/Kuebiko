@@ -19,6 +19,7 @@ export type OperatorIO = {
   claim(): void;
   decide(input: unknown): Promise<Decision>;
   ask(question: string): Promise<string>;
+  review?(detail: string, kind: "submit" | "book" | "fill"): Promise<boolean>;
   contact?: Contact;
   progress(
     action:
@@ -123,6 +124,25 @@ export async function operate(
   const contact = job.useContact ? (io.contact ?? {}) : {};
   const answers: { question: string; answer: string }[] = [];
   const actions: { op: string; label: string }[] = [];
+  // Never echo arbitrary page copy or private field values into chat. Give
+  // the owner a list of field types and let them inspect the live browser.
+  const entered = new Set<string>();
+  function review(page: WebPage, kind: "submit" | "book" | "fill") {
+    const host = new URL(page.url).hostname;
+    const fields = entered.size
+      ? " I filled in " + [...entered].join(", ") + "."
+      : "";
+    const action = kind === "book" ? "Confirm booking" : "Submit form";
+    const detail =
+      "Ready for review at " +
+      host +
+      "." +
+      fields +
+      " Nothing has been submitted. Review the live page in web chat. Reply “" +
+      action +
+      "” to proceed or “Stop” to close it. The session stays open for up to four minutes.";
+    return io.review?.(detail, kind);
+  }
   const seen = new Set<string>();
   let page: WebPage;
   for (let step = 0; step < 15; step++) {
@@ -151,7 +171,7 @@ export async function operate(
       page: cleanPage(page, contact),
     });
     io.check();
-    const a = choice.args;
+    let a = choice.args;
     if (choice.name === "read" && job.intent === "read") {
       if (
         !a.answer?.trim() ||
@@ -168,18 +188,39 @@ export async function operate(
         detail: "From the page · " + a.answer.trim().slice(0, 650),
       };
     }
+    let promotingFill = false;
     if (choice.name === "stop") {
-      if (a.reason === "ready" && job.intent === "fill" && actions.length)
-        return {
-          status: "succeeded",
-          detail:
-            "I filled the fields in a private session without submitting. The session has closed. Ask me to submit if you want me to send the form.",
-        };
-      return fail(
-        a.reason === "login"
-          ? "This page needs your own sign-in. I didn’t submit anything."
-          : "I couldn’t complete this on the public page. I didn’t submit anything.",
-      );
+      if (a.reason === "ready" && job.intent === "fill" && actions.length) {
+        // Keep the exact page alive for an explicit, separate send request.
+        // Never raise a negative instruction into a proposal to submit.
+        const targets = page.controls.filter(
+          (c) =>
+            guardWebAction(page, { op: "click", ref: c.ref }, "submit") ===
+            "commit",
+        );
+        if (
+          io.review &&
+          targets.length === 1 &&
+          !/\b(?:don.t|do not|never|without|avoid|no|not|hold off|wait|stop|cancel)\b/i.test(
+            job.goal,
+          )
+        ) {
+          promotingFill = true;
+          a = { op: "click", ref: targets[0].ref };
+        } else {
+          return {
+            status: "succeeded",
+            detail:
+              "I filled the fields without submitting. The private session has closed. A new request will start a new session.",
+          };
+        }
+      }
+      if (!promotingFill)
+        return fail(
+          a.reason === "login"
+            ? "This page needs your own sign-in. I didn’t submit anything."
+            : "I couldn’t complete this on the public page. I didn’t submit anything.",
+        );
     }
     if (choice.name === "ask" && job.intent !== "read") {
       const q = a.question?.trim();
@@ -197,7 +238,7 @@ export async function operate(
       continue;
     }
     if (
-      choice.name !== "act" ||
+      (!promotingFill && choice.name !== "act") ||
       !["click", "fill", "select"].includes(a.op) ||
       job.intent === "read"
     )
@@ -216,7 +257,11 @@ export async function operate(
       !authorized(control.label.split(" — ").at(-1)!, sources)
     )
       return fail(refused);
-    const decision = guardWebAction(page, action, job.intent);
+    const decision = guardWebAction(
+      page,
+      action,
+      promotingFill ? "submit" : job.intent,
+    );
     if (decision === "blocked") {
       io.progress("blocked");
       return fail(refused);
@@ -235,6 +280,17 @@ export async function operate(
     seen.add(key);
     io.check();
     if (decision === "commit") {
+      // The browser holds the exact snapshot and revalidates control identity,
+      // form text and every field value before the click. Do not rescan after
+      // review or an altered form could inherit approval from the old one.
+      const kind = promotingFill
+        ? "fill"
+        : job.intent === "book"
+          ? "book"
+          : "submit";
+      if ((await review(page, kind)) !== true)
+        return fail("I stopped before submitting.");
+      io.check();
       io.claim();
       io.progress("commit");
       try {
@@ -243,7 +299,12 @@ export async function operate(
         for (let n = 0; n < 12; n++) {
           await io.wait();
           const after = await browser.look();
-          const result = assessWebResult(page, after, control, job.intent);
+          const result = assessWebResult(
+            page,
+            after,
+            control,
+            promotingFill ? "submit" : job.intent,
+          );
           if (result.status === "failed" && after.validation)
             io.validation?.(after.validation);
           if (result.status !== "uncertain") return result;
@@ -253,6 +314,13 @@ export async function operate(
     }
     io.progress(action.op);
     await browser.act(action);
+    if (control.type !== "button" && control.type !== "submit") {
+      const kind =
+        /\b(?:name|e-?mail|phone|city|date|time|comments?|address|number|size|colou?r)\b/i.exec(
+          control.label,
+        );
+      entered.add(kind?.[0].toLowerCase() ?? "other answers");
+    }
     actions.push({
       op: action.op,
       label:

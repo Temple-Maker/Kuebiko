@@ -1,7 +1,8 @@
 import { isReminderListReply } from "../personal/reminder-list";
 import { z } from "zod";
 import { isLocationText } from "../personal/location";
-import { read, type Message } from "../store";
+import { read, type DB, type Message } from "../store";
+import { config } from "../config";
 import { verifiedMailRequest } from "./mail";
 import type { Context } from "./state";
 
@@ -97,7 +98,16 @@ function verifiedChain(rows: Message[], messages: Message[], ctx: Context) {
     !verifiedMailRequest(current.text, ctx)
   )
     return false;
-  let linked = ctx.parentMessageId === undefined;
+  return linkedReplies(rows, messages, actor, ctx.parentMessageId);
+}
+
+function linkedReplies(
+  rows: Message[],
+  messages: Message[],
+  actor: Omit<NonNullable<Message["photonOrigin"]>, "sentAt">,
+  parent?: string,
+) {
+  let linked = parent === undefined;
   for (const [i, row] of rows.entries()) {
     const prior = rows[i - 1];
     const user = row.direction === "in";
@@ -107,7 +117,7 @@ function verifiedChain(rows: Message[], messages: Message[], ctx: Context) {
       messages.filter((m) => m.id === key || m.providerId === key).length !== 1
     )
       return false;
-    if (row !== current && key === ctx.parentMessageId) linked = true;
+    if (row !== rows.at(-1) && key === parent) linked = true;
     if (user) {
       const origin = row.photonOrigin;
       if (
@@ -131,6 +141,69 @@ function verifiedChain(rows: Message[], messages: Message[], ctx: Context) {
       return false;
   }
   return linked;
+}
+
+// Only the protected console and the paired owner can refer to the other
+// chat. This context never enters exchange(), which governs email review.
+function otherChat(db: DB, text: string, ctx: Context, purpose: "choices" | "draft") {
+  const { messages, photonSpace: pin } = db;
+  const phone = ctx.by === "photon";
+  const current = messages.at(-1);
+  const now = Date.now();
+  if (
+    !process.env.APP_TOKEN || !pin?.personId || !pin.senderId || !pin.spaceId ||
+    config.photon.mock || !config.photon.projectId ||
+    (config.photon.spaceId && config.photon.spaceId !== pin.spaceId) ||
+    (process.env.PHOTON_SENDER_ID && process.env.PHOTON_SENDER_ID !== pin.senderId) ||
+    !current || current.channel !== (phone ? "photon" : "console") ||
+    current.direction !== "in" || current.text !== text || !eligible(current, now) ||
+    ctx.parentMessageId !== undefined ||
+    (phone ? current.id !== ctx.photonId || !verifiedMailRequest(text, ctx)
+      : ctx.by !== "web" || ctx.photonId !== undefined)
+  ) return;
+  const source = phone ? "console" : "photon";
+  const prior = messages.slice(-13, -1);
+  // Implicit references only apply immediately after the visible options.
+  // A named draft can be requested across intervening destination messages.
+  if (purpose === "choices" && prior.at(-1)?.channel !== source) return;
+  const boundary = prior.findLastIndex(
+    m => m.direction === "in" && forget.test(m.text.trim()),
+  );
+  const rows = prior.slice(boundary + 1).filter(m => m.channel === source);
+  const first = purpose === "draft"
+    ? rows.findLastIndex(m => m.direction === "in" && start.test(m.text))
+    : rows.length - 2;
+  if (first < 0) return;
+  const turns = rows.slice(first);
+  const last = turns.at(-1)!;
+  if (
+    turns[0].direction !== "in" || last.direction !== "out" ||
+    Date.parse(last.at) > Date.parse(phone ? ctx.sentAt! : current.at) ||
+    turns.some((m, i) => !eligible(m, now) ||
+      (i > 0 && Date.parse(m.at) < Date.parse(turns[i - 1].at)))
+  ) return;
+  if (!phone && !linkedReplies(turns, messages, {
+    personId: pin.personId, senderId: pin.senderId, spaceId: pin.spaceId,
+    projectId: config.photon.projectId,
+  })) return;
+  return turns;
+}
+
+// Only the public answer can be passed to a planner, never the original
+// user message. A choice alone cannot grant permission to take an action.
+export function otherChatOptions(db: DB, text: string, ctx: Context) {
+  if (!/\b(?:(?:first|second|third|fourth|last|other|cheaper|better) (?:one|place|choice|option)|(?:option|number|choice) #?(?:\d|one|two|three)|which (?:one|of (?:them|those|these))|both of them|those (?:options|places)|the (?:former|latter))\b/i.test(text)) return;
+  const turns = otherChat(db, text, ctx, "choices");
+  if (!turns) return;
+  const [question, answer] = turns;
+  const actionOrPrivate =
+    /\b(?:approv\w*|deny|send|submit|reserve|book|pay|buy|cancel|share|call|confirm|forms?|tasks?|remind\w*|appointments?|bookings?|callback|receipts?|health|medical|clinic|account|family record|bright steps|maya|patient|iep|therapy|personal|private|draft|e-?mail|address|contact|location|pin|password|secret|credentials?)\b|^\s*(?:subject|to|from)\s*:/im;
+  const body = answer.text.replace(/https?:\/\/\S+/gi, "").trim();
+  if ([text, question.text, body].some(value =>
+    privateText.some(pattern => pattern.test(value)) ||
+    actionOrPrivate.test(value) || isLocationText(value)
+  )) return;
+  return answer;
 }
 
 // Never search through a rejected turn to recover an older draft. A recipient
@@ -262,6 +335,18 @@ function collect(turns: Message[]): Turn[] | undefined {
 export function draftContext(text: string, ctx: Context) {
   const input = exchange(text, ctx, false);
   if (input) return { input, instruction };
+}
+
+// Only display a complete, user-requested draft. Neither the address nor
+// the draft is handed off to any action tool or another model request.
+export function showOtherDraft(text: string, ctx: Context) {
+  const match = /^(?:(?:can|could|would) you )?(?:please )?(?:show(?: me)?|repeat|paste) (?:my |the |that )?(?:latest |last |updated )?(?:e-?mail )?draft (?:from|on|in) (?:my |the )?(phone|iphone|imessage|web(?: chat)?|browser)(?: here)?[.?!]?$/i.exec(text);
+  if (!match || /^(?:phone|iphone|imessage)$/i.test(match[1]) !== (ctx.by === "web")) return;
+  const turns = otherChat(read(), text, ctx, "draft");
+  const input = turns && collect(turns);
+  const found = input && latestEmail(input, true);
+  if (!found) return "I couldn’t find a recent draft I can show here. Please return to the original chat or paste the draft.";
+  return "Subject: " + found.subject + "\n\n" + found.body;
 }
 
 // A model may introduce a draft or offer another revision after the signature.

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { config } from "@/lib/config";
+import { POST } from "@/app/api/chat/route";
 import {
   handleResearchText as research,
   researchForAgent,
@@ -47,6 +48,7 @@ beforeEach(() => {
   config.dataDir = tmp;
   vi.stubEnv("OPENAI_API_KEY", key);
   vi.stubEnv("KUEBIKO_WEB_SEARCH", "1");
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", "5");
   vi.stubGlobal(
     "fetch",
     network.mockReset().mockImplementation(async () => Response.json(result())),
@@ -98,6 +100,43 @@ it("requires explicit opt-in, a key and a public question before reserving an at
     expect(await research(command)).toMatch(/Public questions only/);
   expect(network).not.toHaveBeenCalled();
   expect(fs.readdirSync(config.dataDir)).toEqual([]);
+});
+
+it("preserves an explicit family outing search through the web route with the planner enabled", async () => {
+  vi.stubEnv("KUEBIKO_AUTONOMY", "1");
+  const ask = async (text: string) => {
+    const response = await POST(new Request("http://localhost/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+    }));
+    return (await response.json()).reply;
+  };
+  const query = "family events in Oakland this week";
+  expect(await ask("Research " + query)).toContain(source);
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toMatchObject({
+    input: query, tools: [{ type: "web_search" }],
+  });
+  expect(await ask("Research my family events in Oakland this week")).toMatch(/didn’t search/);
+  expect(await ask("How many web searches do I have left?")).toContain("4 of 5");
+  expect(network).toHaveBeenCalledOnce();
+});
+
+it("lets public family events through while keeping personal family details local", async () => {
+  const question = "family events in Oakland this week";
+  expect(await research("Research " + question)).toContain(source);
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body)).input).toBe(question);
+  expect((await researchForAgent("Oakland family-friendly activities")).status).toBe("verified");
+  for (const text of [
+    "my family events",
+    "his family events",
+    "Taylor’s family events",
+    "family events for our daughter",
+    "family events with Maya",
+    "family events at 123 Cedar Street",
+    "family medical history",
+    "family records",
+  ]) expect(await research("Research " + text)).toMatch(/didn’t search/);
+  expect(network).toHaveBeenCalledTimes(2);
 });
 
 it("keeps private, sensitive or malformed input off the network and disk", async () => {
@@ -442,6 +481,33 @@ it("counts failures without retrying, leaking provider errors or storing searche
   }
 });
 
+it("reports the default and current allowance without using a search", async () => {
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", undefined);
+  expect(await research("How many web searches do I have left?")).toMatch(/20 of 20.*midnight Pacific/);
+  expect(fs.readdirSync(config.dataDir)).toEqual([]);
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", "2");
+  network.mockRejectedValueOnce(new Error("offline"));
+  await research(prompt);
+  expect(await research("Search status")).toMatch(/1 of 2.*even if it fails/);
+  await research(prompt);
+  expect(await research(prompt)).toMatch(/2 web search attempts.*midnight Pacific/);
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
+it.each(["0", "-3", "2.5", "50000", "none"])("respects a disabled or invalid cap of %s", async value => {
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", value);
+  expect(await research(prompt)).toMatch(/off/);
+  expect(network).not.toHaveBeenCalled();
+});
+
+it("shares an in-flight lookup and fetches fresh evidence on a later check", async () => {
+  const results = await Promise.all([research(prompt), research(prompt), research(prompt)]);
+  expect(results.every(r => r?.includes(source))).toBe(true);
+  expect(network).toHaveBeenCalledOnce();
+  expect(await research(prompt)).toContain(source);
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
 it("honors existing reservations and concurrent calls until Pacific midnight", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-07-02T06:59:59Z"));
@@ -449,7 +515,7 @@ it("honors existing reservations and concurrent calls until Pacific midnight", a
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, "2026-07-01-1"), "");
   const replies = await Promise.all(
-    Array.from({ length: 8 }, () => research(prompt)),
+    Array.from({ length: 8 }, (_, i) => research(prompt + " July " + (i + 1))),
   );
   expect(replies.filter((r) => r?.includes("midnight Pacific"))).toHaveLength(
     4,

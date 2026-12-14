@@ -1,9 +1,9 @@
-import { latestBooking } from "./booking";
+import { latestBooking, bookingSelection, reservationEmail } from "./booking";
 import { createHash, randomUUID } from "node:crypto";
 import { deliverDraft, inboxLetters, testInbox } from "../adapters/primitive";
 import type { Context } from "../autonomy/state";
 import { config } from "../config";
-import { read, update, type DB } from "../store";
+import { ledgerTime, read, update, type DB } from "../store";
 import {
   changeMailbox,
   mailbox,
@@ -17,6 +17,8 @@ import {
   mailDecision,
   mailParent,
   mailPreview,
+  webMailParent,
+  webMailStatus,
   targetsMail,
   ttl,
   type Answer,
@@ -24,10 +26,12 @@ import {
 } from "./approval";
 export { pendingMailParent } from "./approval";
 
-const mismatch = "I couldn’t match that reply to a current draft. Nothing sent.";
+const mismatch =
+  "I couldn’t match that reply to a current draft. Nothing sent.";
 
 const statusText: Record<Outcome, string> = {
-  sending: "I started the submission. Check the test inbox before trying again.",
+  sending:
+    "I started the submission. Check the test inbox before trying again.",
   local: "Saved in the local test inbox. No external email went out.",
   delivered: "Primitive confirmed delivery to the test inbox.",
   accepted: "Primitive accepted the email. Delivery is still unconfirmed.",
@@ -49,7 +53,8 @@ function preview(text: string, length: number) {
 
 async function inspect(dest: Destination, selector?: string) {
   const letters = inboxLetters(dest);
-  const label = dest.mode === "local" ? "Local test inbox" : "Primitive test inbox";
+  const label =
+    dest.mode === "local" ? "Local test inbox" : "Primitive test inbox";
   if (selector === undefined) {
     await mailEvent("list", dest.mode, "ok");
     if (!letters.length)
@@ -61,13 +66,27 @@ async function inspect(dest: Destination, selector?: string) {
   }
   const letter = /^\d+$/.test(selector)
     ? letters[Number(selector) - 1]
-    : letters.find((m) => m.subject.toLowerCase().includes(selector.toLowerCase()));
+    : letters.find((m) =>
+        m.subject.toLowerCase().includes(selector.toLowerCase()),
+      );
   await mailEvent("read", dest.mode, letter ? "ok" : "missing");
   if (!letter) return "I couldn’t find that message in the test inbox.";
   const header = [
     label,
     letter.from,
-    letter.date.slice(0, 10),
+    // Seed mail has a date only. Actual receipts have an instant in UTC.
+    /^\d{4}-\d{2}-\d{2}$/.test(letter.date) ||
+    !Number.isFinite(Date.parse(letter.date))
+      ? letter.date.slice(0, 10)
+      : new Date(letter.date).toLocaleString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: "America/Los_Angeles",
+          timeZoneName: "short",
+        }),
     preview(letter.subject, 80),
   ];
   return `${header.join(" · ")}\n“${preview(letter.body, 600)}”`;
@@ -93,10 +112,15 @@ function draftEmail(
       text: "I can draft up to 400 characters of synthetic text for the test inbox only. Leave out addresses, links, and private details.",
     };
   return changeMailbox((box) => {
-    if (box.draft && Date.now() < box.draft.createdAt + ttl)
+    const createdAt = channel === "web" ? ledgerTime() : Date.now();
+    if (box.draft && createdAt < box.draft.createdAt + ttl)
       return {
         ok: false,
-        text: "There’s already a draft waiting. I’ve left it as it was.",
+        text:
+          "There’s already a draft waiting. I’ve left it as it was." +
+          (channel === "web" && box.draft.channel === channel
+            ? " Ask for “email status” to review it."
+            : ""),
       };
     const id = randomUUID();
     const subject = "Test note " + id.slice(0, 8);
@@ -105,14 +129,17 @@ function draftEmail(
       id,
       channel,
       sourceRunId,
-      createdAt: Date.now(),
+      createdAt,
       subject,
       body,
     };
     if (channel === "photon" && !config.photon.mock) {
       item.approval = mailBinding(read(), item, request);
       if (!item.approval)
-        return { ok: false, text: "I couldn’t verify that request. No draft created." };
+        return {
+          ok: false,
+          text: "I couldn’t verify that request. No draft created.",
+        };
     }
     box.draft = item;
     return { ok: true, text: mailPreview(item) };
@@ -122,19 +149,21 @@ function draftEmail(
 async function confirm(dest: Destination, answer: Answer, discard = false) {
   const { by: channel, sentAt, photonId } = answer.ctx;
   const signed = channel === "photon" && !config.photon.mock;
+  const web = channel === "web";
   const claim = (db?: DB) =>
     changeMailbox((box) => {
       const item: MailDraft | undefined = box.draft;
       if (!item || item.channel !== channel || item.id === box.last?.id) return;
-      if (db) {
-        if (!mailParent(db, item, answer)) return;
+      if (signed) {
+        if (!db || !mailParent(db, item, answer)) return;
       } else if (
         item.approval ||
         answer.like ||
-        answer.ctx.parentMessageId !== undefined
+        answer.ctx.parentMessageId !== undefined ||
+        (web && (!db || !webMailParent(db, item, answer)))
       )
         return;
-      const time = Date.now();
+      const time = web ? ledgerTime() : Date.now();
       if (
         !sameInbox(item, dest) ||
         time < item.createdAt ||
@@ -147,7 +176,7 @@ async function confirm(dest: Destination, answer: Answer, discard = false) {
         const sent = Date.parse(sentAt || "");
         if (!(sent >= item.createdAt && sent <= time + 5000)) return;
       }
-      if (!db && item.sourceRunId) {
+      if (!signed && item.sourceRunId) {
         const current = latestBooking();
         if (
           current?.run.id !== item.sourceRunId ||
@@ -167,7 +196,7 @@ async function confirm(dest: Destination, answer: Answer, discard = false) {
         status: "sending" as const,
         sourceRunId: item.sourceRunId,
         digest: createHash("sha256").update(item.body).digest("hex"),
-        ...(db &&
+        ...(signed &&
           photonId && {
             approvalDigest: createHash("sha256").update(photonId).digest("hex"),
           }),
@@ -175,10 +204,12 @@ async function confirm(dest: Destination, answer: Answer, discard = false) {
       box.last = receipt;
       return item;
     });
-  const draft = signed ? update(claim) : claim();
+  const draft = signed || web ? update(claim) : claim();
   if (!draft) {
     await mailEvent(discard ? "cancel" : "send", dest.mode, "blocked");
-    return mismatch;
+    return web
+      ? mismatch + " Ask for “email status” to check the draft."
+      : mismatch;
   }
   if (discard) {
     await mailEvent("cancel", dest.mode, "ok");
@@ -221,6 +252,49 @@ export async function handleMailLike(
   return confirm(dest, { text: "👍", ctx, like: parent });
 }
 
+export async function handleBookingMailText(text: string, context: Context) {
+  const selection = bookingSelection(text, "email", context);
+  if (!selection) return;
+  if (selection.kind === "question") return selection.text;
+  if (selection.kind === "cal") {
+    if (context.by !== "photon")
+      return "Ask from your paired phone to review a copy for the saved Cal.com attendee. Nothing sent.";
+    const mail = reservationEmail(selection.booking.id);
+    if (!mail)
+      return "I can’t verify the attendee email for this booking. Please check your original Cal.com confirmation. Nothing sent.";
+    const { prepareDraftEmail } = await import("../personal/contacts");
+    return prepareDraftEmail(
+      text,
+      context,
+      mail.to,
+      mail.subject,
+      mail.body,
+      "reservation",
+      selection.booking.id,
+    );
+  }
+  if (!["web", "photon"].includes(context.by)) return;
+  const booking = latestBooking();
+  if (!booking)
+    return "I couldn’t verify a current booking confirmation. No email drafted.";
+  const dest = testInbox();
+  if (!dest)
+    return "The managed test inbox isn’t configured. I haven’t sent anything.";
+  const reply = draftEmail(
+    dest,
+    { text, ctx: context },
+    booking.body,
+    booking.run.id,
+  );
+  await mailEvent(
+    "draft",
+    dest.mode,
+    reply.ok ? "ok" : "blocked",
+    booking.run.id,
+  );
+  return reply.text;
+}
+
 export async function handleMailText(
   text: string,
   context: Context = { by: "web" },
@@ -228,9 +302,12 @@ export async function handleMailText(
   const request = text.trim();
   const decision = await handleMailReply(request, context);
   if (decision !== undefined) return decision;
+  const booking = await handleBookingMailText(request, context);
+  if (booking !== undefined) return booking;
   if (!/\b(?:e-?mails?|inbox|mail)\b/i.test(request)) return;
   const dest = testInbox();
-  if (!dest) return "The managed test inbox isn’t configured. I haven’t sent anything.";
+  if (!dest)
+    return "The managed test inbox isn’t configured. I haven’t sent anything.";
   const channel = context.by;
   const source = { text: request, ctx: context };
   if (!["web", "photon"].includes(channel))
@@ -238,9 +315,12 @@ export async function handleMailText(
 
   if (request === "send email") return confirm(dest, source);
   if (
-    /^(?:cancel|discard|delete) (?:the )?(?:email|mail)(?: draft)?[.!]?$/i.test(request)
+    /^(?:cancel|discard|delete) (?:the )?(?:email|mail)(?: draft)?[.!]?$/i.test(
+      request,
+    )
   ) {
-    if (channel === "photon" && !config.photon.mock) return confirm(dest, source, true);
+    if (channel === "web" || !config.photon.mock)
+      return confirm(dest, source, true);
     const removed = changeMailbox((box) => {
       const item: MailDraft | undefined = box.draft;
       if (
@@ -253,7 +333,9 @@ export async function handleMailText(
       return true;
     });
     await mailEvent("cancel", dest.mode, removed ? "ok" : "missing");
-    return removed ? "I discarded the email draft." : "No email draft is waiting here.";
+    return removed
+      ? "I discarded the email draft."
+      : "No email draft is waiting here.";
   }
   if (/^(?:email|mail) status[.?]?$/i.test(request)) {
     const { last, draft } = mailbox();
@@ -261,9 +343,15 @@ export async function handleMailText(
     if (
       draft?.channel === channel &&
       sameInbox(draft, dest) &&
-      Date.now() < draft.createdAt + ttl
+      (channel === "web" ? ledgerTime() : Date.now()) < draft.createdAt + ttl
     )
-      return "I have a pending draft for " + draft.address + ". “" + draft.body + "”";
+      return channel === "web"
+        ? webMailStatus(draft)
+        : "I have a pending draft for " +
+            draft.address +
+            ". “" +
+            draft.body +
+            "”";
     return last && sameInbox(last, dest)
       ? last.received && dest.mode === "primitive"
         ? "I matched the signed inbox delivery to your exact draft."
@@ -271,19 +359,10 @@ export async function handleMailText(
       : "No recent test email here.";
   }
 
-  const prompt = request.replace(/^(?:(?:can|could|would) you )?(?:please )?/i, "");
-  if (
-    /^(?:e-?mail|mail)(?: me)? (?:my |the |a copy of (?:my |the )?)?(?:(?:latest |last )?(?:booking|appointment|visit) )?(?:confirmation|receipt)[.?!]?$/i.test(
-      prompt,
-    )
-  ) {
-    const booking = latestBooking();
-    if (!booking)
-      return "I couldn’t verify a current booking confirmation. No email drafted.";
-    const reply = draftEmail(dest, source, booking.body, booking.run.id);
-    await mailEvent("draft", dest.mode, reply.ok ? "ok" : "blocked", booking.run.id);
-    return reply.text;
-  }
+  const prompt = request.replace(
+    /^(?:(?:can|could|would) you )?(?:please )?/i,
+    "",
+  );
   const draft =
     /^(?:draft|compose|write) (?:me )?(?:(?:an?|the) )?(?:e-?mail|mail)\b(?: to (?:the |my )?test inbox)?(?:\s+(saying|that says|with the text|asking|requesting)\b)?\s*:?\s*([\s\S]*)$/i.exec(
       prompt,
@@ -321,7 +400,14 @@ export async function handleMailText(
       prompt,
     ) ||
     /^(?:do i have (?:any )?|any )(?:new )?e-?mails?[.?!]?$/i.test(prompt)
-  )
-    return inspect(dest);
+  ) {
+    const summary = await inspect(dest);
+    if (!process.env.KUEBIKO_CONTACTS || /\btest inbox\b/i.test(prompt))
+      return summary;
+    return (
+      summary +
+      "\nFor messages from saved contacts, ask for “contact inbox” on your paired phone."
+    );
+  }
   return "What would you like me to do with your test inbox?";
 }

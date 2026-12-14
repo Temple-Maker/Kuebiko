@@ -15,7 +15,7 @@ const reminder = {
 
 it("speaks to the user, with no new phrasing or timing in the stored activity", () => {
   expect(reminderReceipt(reminder)).toBe(
-    "I’ll remind you to water your plants every 2 minutes, starting at 3:12 PM PST.",
+    "I’ll remind you to water your plants every 2 minutes, starting on Sun, Dec 13 at 3:12 PM PST.",
   );
   expect(reminderAlert(reminder.text)).toBe("Time to water your plants.");
   expect(cancellationReceipt(reminder.text, true)).toBe(
@@ -34,7 +34,7 @@ it("uses the local calendar across midnight and a clock change", () => {
     due: Date.parse("2026-03-08T09:00:00-07:00"),
   });
   expect(receipt).toBe(
-    "I’ll remind you to call the vet tomorrow at 9:00 AM PDT.",
+    "I’ll remind you to call the vet on Sun, Mar 8 at 9:00 AM PDT.",
   );
 });
 

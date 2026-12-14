@@ -27,6 +27,10 @@ const descriptors = new Set(
     "quiet lively cozy outdoor outdoors indoor indoors outside inside nearby small group activities places spots",
     "walks walking parks hikes hiking cycling museums art books music concerts movies games theater theatre jazz",
     "live acoustic classical rock comedy shows film films galleries gardens beaches trails nature biking running",
+    "sports playing tennis pickleball basketball baseball softball football soccer volleyball badminton golf bowling",
+    "swimming kayaking canoeing paddleboarding paddle boarding surfing sailing climbing skiing snowboarding camping fishing",
+    "yoga pilates fitness dancing dance skating hiking backpacking birdwatching photography painting crafts pottery",
+    "reading writing cooking baking gardening chess board puzzles concerts festivals markets events classes lessons workshops",
     "food restaurants cafes cafés coffee tea shops vegetarian vegan spicy meals breakfast brunch lunch dinner",
     "thai chinese japanese indian italian french mexican pizza sushi noodles pasta tacos seafood desserts bakeries",
     "travel flights nonstop trains buses transit transport window aisle seats seating routes public",
@@ -310,7 +314,7 @@ export function handleProfileText(text: string, ctx: Context): string | undefine
     if (view || (quiet && !quiet[1].trim())) return summary(load());
     if (!control) {
       if (!facts.length)
-        return "I didn’t save that. Try a short preference without private details or instructions.";
+        return "I didn’t save that. I can remember some interests, times, budgets and reply styles. Try a short phrase like “I prefer morning walks.”";
       const result = retain(ctx, facts);
       return quietLearning ? undefined : result;
     }

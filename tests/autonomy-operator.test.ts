@@ -70,6 +70,7 @@ function scenario(pages: WebPage[], decisions: Decision[], overrides: Partial<Jo
   const io = {
     check: vi.fn<OperatorIO["check"]>(),
     claim: vi.fn<OperatorIO["claim"]>(),
+    review: vi.fn(async (_detail: string, _kind: string) => true),
     decide: vi.fn(async (input: unknown) => {
       inputs.push(structuredClone(input));
       const choice = decisions[inputs.length - 1];
@@ -365,3 +366,131 @@ it.each([
   expect(io.claim).not.toHaveBeenCalled();
   expect(io.ask).not.toHaveBeenCalled();
 });
+
+it.each(["submit", "book"] as const)(
+  "leaves a declined %s review unclaimed and unsubmitted",
+  async (intent) => {
+    const initial =
+      intent === "book"
+        ? page(
+            "Free consultation\nMonday, December 14, 2026 at 9:30 AM Pacific",
+            [{ ...submit, label: "Confirm booking" }],
+          )
+        : ready;
+    const { run, io, browser } = scenario([initial], [click()], { intent });
+    io.review.mockResolvedValueOnce(false);
+    expect(await run()).toMatchObject({
+      status: "failed",
+      detail: expect.stringMatching(/stopped before submitting/i),
+    });
+    expect(io.review).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        intent === "book" ? "Confirm booking" : "Submit form",
+      ),
+      intent,
+    );
+    expect(io.claim).not.toHaveBeenCalled();
+    expect(browser.act).not.toHaveBeenCalled();
+    expect(io.progress).not.toHaveBeenCalledWith("commit");
+  },
+);
+
+it("fails closed if the reviewer is absent", async () => {
+  const { run, io, browser } = scenario([ready], [click()]);
+  delete (io as OperatorIO).review;
+  expect((await run()).status).toBe("failed");
+  expect(io.claim).not.toHaveBeenCalled();
+  expect(browser.act).not.toHaveBeenCalled();
+});
+
+it("checks for a stop that arrives during review before it claims a submission", async () => {
+  const { run, io, browser } = scenario([ready], [click()]);
+  io.review.mockImplementationOnce(async () => {
+    io.check.mockImplementation(() => {
+      throw Error("stopped during review");
+    });
+    return true;
+  });
+  await expect(run()).rejects.toThrow("stopped during review");
+  expect(io.claim).not.toHaveBeenCalled();
+  expect(browser.act).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "keeps the filled form in the same session until explicit review resolves to %s",
+  async (approved) => {
+    const { run, io, browser } = scenario(
+      [form, ready, page("We received your submission.")],
+      [fill("Robin Lee"), decision("stop", { reason: "ready" })],
+      { intent: "fill", goal: "Fill out this form with Robin Lee" },
+    );
+    io.review.mockImplementationOnce(async (detail, kind) => {
+      expect(kind).toBe("fill");
+      expect(detail).toContain("office.example.org");
+      expect(detail).toContain("name");
+      expect(detail).not.toContain("Robin Lee");
+      expect(detail).toContain("Submit form");
+      expect(detail).toContain("Nothing has been submitted");
+      expect(browser.act).toHaveBeenCalledExactlyOnceWith({
+        op: "fill",
+        ref: "name",
+        value: "Robin Lee",
+      });
+      expect(browser.look).toHaveBeenCalledTimes(2);
+      expect(io.claim).not.toHaveBeenCalled();
+      return approved;
+    });
+    const result = await run();
+    expect(io.review).toHaveBeenCalledTimes(1);
+    if (approved) {
+      expect(result.status).toBe("succeeded");
+      expect(result.detail).toMatch(/receipt of your submission/);
+      expect(io.claim).toHaveBeenCalledTimes(1);
+      expect(browser.act).toHaveBeenCalledTimes(2);
+      expect(browser.act).toHaveBeenLastCalledWith({
+        op: "click",
+        ref: "send",
+      });
+      expect(browser.look.mock.invocationCallOrder[2]).toBeGreaterThan(
+        browser.act.mock.invocationCallOrder[1],
+      );
+    } else {
+      expect(result.status).toBe("failed");
+      expect(io.claim).not.toHaveBeenCalled();
+      expect(browser.act).toHaveBeenCalledTimes(1);
+    }
+  },
+);
+
+it.each(["forbidden", "ambiguous", "incomplete", "no review"])(
+  "closes a fill-only session without offering to submit when %s",
+  async (reason) => {
+    const after =
+      reason === "ambiguous"
+        ? page(ready.text, [...ready.controls, { ...submit, ref: "other" }])
+        : reason === "incomplete"
+          ? form
+          : ready;
+    const { run, io, browser } = scenario(
+      [form, after],
+      [fill("Robin Lee"), decision("stop", { reason: "ready" })],
+      {
+        intent: "fill",
+        goal:
+          "Fill out the name Robin Lee" +
+          (reason === "forbidden" ? ", but do not submit" : ""),
+      },
+    );
+    const review = io.review;
+    if (reason === "no review") delete (io as OperatorIO).review;
+    const result = await run();
+    expect(result.detail).toMatch(/without submitting/);
+    expect(review).not.toHaveBeenCalled();
+    expect(io.claim).not.toHaveBeenCalled();
+    expect(browser.act).toHaveBeenCalledExactlyOnceWith({
+      op: "fill",
+      ref: "name",
+      value: "Robin Lee",
+    });
+  },
+);

@@ -441,7 +441,7 @@ vi.mock("@photon-ai/api", () => ({
         body: { content: { text: string } };
       }) => {
         phoneReplies.push(body.content.text);
-        return { id: "offline-provider-reply" };
+        return { id: randomUUID() };
       },
     };
   },
@@ -554,8 +554,10 @@ it("routes signed contact mail and phone requests without putting inbox excerpts
   expect(submits).toHaveLength(0);
   await phone("cancel contact email");
   expect(await phone("email " + address + ": Thank you!")).toContain(
-    "confirmed delivery",
+    "Should I send this email?",
   );
+  expect(submits).toHaveLength(0);
+  expect(await phone("yes")).toContain("confirmed delivery");
   name = "email";
   args = { to: address, body: "Thank you for your help!" };
   expect(
@@ -564,7 +566,9 @@ it("routes signed contact mail and phone requests without putting inbox excerpts
         address +
         " thanking them for their help",
     ),
-  ).toContain("confirmed delivery");
+  ).toContain("Should I send this email?");
+  expect(submits).toEqual(["Thank you!"]);
+  expect(await phone("send it")).toContain("confirmed delivery");
   expect(prompts).toHaveLength(2);
   expect(submits).toEqual(["Thank you!", "Thank you for your help!"]);
   expect(prompts.join(" ")).not.toContain(body);

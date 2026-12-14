@@ -1,8 +1,8 @@
 import { reminderSelection } from "./reminder-selection";
-import { repeatLabel, cancellationReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
+import { repeatLabel, cancellationReceipt, matchesReminderReceipt, reminderAlert, reminderReceipt, reminderTiming } from "./reminder-copy";
 import { reminderCancellationRequest, requestAfterCourtesy } from "./request-language";
 import { requestedList, requestedReminderHistory } from "./reminder-list";
-import { reminderOpening, reminderTime } from "./reminder-language";
+import { activityAndTime, reminderOpening, reminderTime, timeInActivity } from "./reminder-language";
 import {
   reminderAnswer,
   reminderQuestion,
@@ -25,6 +25,8 @@ type Reminder = Item & {
   owner: string;
   source: string;
   changedBy?: string;
+  // The last accepted repeat, used to bind a reply to its exact alert.
+  lastOccurrence?: number;
   due: number;
   status: "scheduled" | "canceled" | "unconfirmed" | "accepted" | "expired";
   repeat?: {
@@ -66,6 +68,28 @@ export function pairing(db: DB) {
   return digest(
     JSON.stringify([projectId, p.spaceId, p.personId, p.senderId, mock]),
   );
+}
+
+export function canScheduleFromWeb(db: DB) {
+  return !!process.env.APP_TOKEN?.trim() &&
+    process.env.KUEBIKO_WEB_REMINDERS === "1" &&
+    process.env.KUEBIKO_REMINDERS === "1" &&
+    !config.photon.mock && !!config.photon.apiKey && !!pairing(db);
+}
+
+// Only the authenticated chat route supplies a fresh console message ID.
+// Check that the user's original text is still the latest console turn.
+function webReminderRequest(db: DB, context: Context, text: string, now: number) {
+  const id = context.webReminderId;
+  if (context.by !== "web" || !id || !/^web_[a-f0-9]{12}$/.test(id) ||
+      !canScheduleFromWeb(db)) return;
+  const message = db.messages.findLast(m => m.channel === "console");
+  if (!message || message.id !== id || message.direction !== "in" ||
+      message.privateKind || message.failed || message.text !== text.trim() ||
+      db.messages.some(m => m !== message && m.id === id)) return;
+  const sent = Date.parse(message.at);
+  if (sent <= now && now - sent < 300_000)
+    return { source: digest("console:" + id), sent };
 }
 
 const timestamp = z.iso.datetime({ offset: true });
@@ -241,13 +265,16 @@ function runTaskCommand(
   );
   const finish = /^complete +task\b(.*)$/is.exec(command);
   const referential = context.by === "photon" && retractsReminder(command);
-  const cancel = cancellation(originalText) ?? (referential ? {} : undefined);
+  const shortStop = context.by === "photon" && !config.photon.mock &&
+    /^(?:stop|cancel)[.!]?$/i.test(command);
+  const cancel = cancellation(originalText) ?? (referential || shortStop ? {} : undefined);
   const remind = !!parts || /^remind +me\b/i.test(command);
   if (!add && !list && !finish && !remind && !cancel) return;
   const phone = context.by === "photon";
   if (!phone && context.by !== "web")
     return "Use your own chat or paired phone for personal requests.";
-  if (remind && !phone) return "I can set reminders from your paired phone.";
+  const phoneOnly = "You can view or cancel reminders here. Set new reminders from your paired phone.";
+  if (remind && !phone && !context.webReminderId) return phoneOnly;
 
   let write: TaskWrite | undefined;
   try {
@@ -257,8 +284,12 @@ function runTaskCommand(
       const { sentAt, photonId } = context;
       if (phone && (!owner || !matchesInbound(db, originalText, context)))
         return "I couldn’t verify that request from your paired phone.";
-      const source = phone && photonId ? digest(photonId) : undefined;
-      const sentMs = phone ? Date.parse(sentAt || "") : now;
+      const web = (remind || add) && !phone
+        ? webReminderRequest(db, context, originalText, now)
+        : undefined;
+      if (remind && !phone && !web) return phoneOnly;
+      const source = phone && photonId ? digest(photonId) : web?.source;
+      const sentMs = phone ? Date.parse(sentAt || "") : web?.sent ?? now;
       if (
         phone &&
         (!timestamp.safeParse(sentAt).success ||
@@ -306,8 +337,10 @@ function runTaskCommand(
         if (source && db.personal.cancellations?.includes(source))
           return "I already handled that request.";
         let scoped: number | undefined;
-        if (phone && (referential || context.parentMessageId !== undefined)) {
-          const parent = previousReminder(db, context, reminders, sentMs, now);
+        if (phone && (shortStop || referential || context.parentMessageId !== undefined)) {
+          const alert = recentAlert(db, context, reminders, sentMs, now);
+          if (shortStop && alert === undefined) return;
+          const parent = alert ?? previousReminder(db, context, reminders, sentMs, now);
           if (parent) scoped = parent;
           else {
             const turn = previousPhoneReply(db, context, sentMs, now);
@@ -417,7 +450,7 @@ function runTaskCommand(
       if (!plan || !singleLine(plan.title)) return clarifyTime;
       const ambiguity = clarifySchedule(originalText, plan.title);
       if (ambiguity) return ambiguity;
-      return storeReminder(reminders, owner, source, plan, sentMs, now);
+      return storeReminder(reminders, owner, source, plan, sentMs, now, !!web);
     });
     if (!write) return reply;
   } catch {
@@ -434,7 +467,10 @@ function storeReminder(
   plan: ScheduleParts,
   sentMs: number,
   now: number,
+  fromWeb = false,
 ) {
+  if (timeInActivity(plan.title))
+    return "I found more than one time. Please send each reminder separately. I haven’t scheduled anything.";
   const schedule = computeSchedule(plan, sentMs);
   if (!schedule)
     return plan.repeat
@@ -455,7 +491,7 @@ function storeReminder(
   };
   if (!item.text) return clarifyTime;
   reminders.push(item);
-  return reminderReceipt(item);
+  return reminderReceipt(item, fromWeb);
 }
 
 function reminderList(
@@ -798,14 +834,20 @@ export function previousPhoneReply(
     turn = asked;
   }
   const { request, reply } = turn;
+  if (ctx.parentMessageId !== undefined && ctx.parentMessageId !== reply.providerId)
+    return;
+  if (competingDecision(db, now)) return;
+  return { request, reply };
+}
+
+function competingDecision(db: Ledger, now: number) {
   if (
-    (ctx.parentMessageId !== undefined &&
-      ctx.parentMessageId !== reply.providerId) ||
     db.careDialog ||
     db.runs.some((run) => !run.endedAt) ||
     db.approvals.some((a) => a.status === "pending") ||
-    log.some(
+    db.messages.some(
       (m) =>
+        m.channel === "photon" &&
         m.direction === "out" &&
         !m.failed &&
         ((m.callbackOffer &&
@@ -816,7 +858,7 @@ export function previousPhoneReply(
             Date.parse(m.at) + 3_600_000 > now)),
     )
   )
-    return;
+    return true;
   const web = current();
   const mail = get<{ draft?: { createdAt: number } }>(
     config.dataDir,
@@ -826,14 +868,50 @@ export function previousPhoneReply(
     config.dataDir,
     "contact-email.json",
   )?.draft;
-  if (
-    (web && active(web.status)) ||
+  return (
+    !!(web && active(web.status)) ||
     [mail?.createdAt, contact?.created, db.calReservations?.draft?.when].some(
       (t) => t !== undefined && now - t < 300_000,
     )
-  )
-    return;
-  return { request, reply };
+  );
+}
+
+// Scheduled alerts have no request/reply pair. Match the exact accepted
+// occurrence under lock, never its title alone or the size of the list.
+// Zero means this looked like an alert, but must not control any workflow.
+function recentAlert(
+  db: Ledger,
+  ctx: Context,
+  reminders: Reminder[],
+  sent: number,
+  now: number,
+) {
+  const log = db.messages.filter(m => m.channel === "photon");
+  const incoming = log.at(-1);
+  const alert = log.at(-2);
+  if (!alert?.id.startsWith("reminder_") || alert.direction !== "out") return;
+  const at = Date.parse(alert.at);
+  if (
+    config.photon.mock || !incoming || incoming.privateKind ||
+    incoming.id !== ctx.photonId || alert.failed || alert.mocked !== false ||
+    alert.replyTo || alert.notification || alert.privateKind ||
+    alert.callbackOffer || alert.phoneOffer || !alert.providerId?.trim() ||
+    (ctx.parentMessageId !== undefined && ctx.parentMessageId !== alert.providerId) ||
+    !(at <= sent && at <= now && now - at < 300_000) ||
+    db.messages.some(m => m !== alert && (
+      m.id === alert.id || m.providerId === alert.providerId ||
+      m.id === alert.providerId || m.providerId === alert.id
+    )) ||
+    competingDecision(db, now)
+  ) return 0;
+  const matches = reminders.flatMap((r, i) =>
+    r.repeat && r.status === "scheduled" && r.owner === pairing(db) &&
+    r.lastOccurrence !== undefined && r.createdAt <= r.lastOccurrence &&
+    r.lastOccurrence <= at && r.lastOccurrence < r.due &&
+    alert.id === "reminder_" + digest(r.source + ":" + r.lastOccurrence) &&
+    alert.text === reminderAlert(r.text) ? [i + 1] : [],
+  );
+  return matches.length === 1 ? matches[0] : 0;
 }
 
 // A pronoun must refer to the immediately preceding accepted receipt. Never
@@ -860,11 +938,72 @@ function previousReminder(
     r.owner !== pairing(db) ||
     !turn ||
     !(r.createdAt <= Date.parse(turn.reply.at)) ||
-    (turn.reply.text !== reminderReceipt(r) &&
+    (!matchesReminderReceipt(r, turn.reply.text) &&
+      !(skipRequest(turn.request.text) && turn.reply.text === skippedReceipt(r)) &&
       turn.reply.text !== legacyReceipt(r, index + 1))
   )
     return 0;
   return index + 1;
+}
+
+function skipRequest(text: string) {
+  return /^(?:(?:skip|cancel) (?:just )?(?:the )?next (?:one|alert|reminder|occurrence)|(?:skip|cancel) (?:just )?(today|tomorrow)'s (?:alert|reminder))$/i
+    .exec(phrasing(text) ?? "");
+}
+
+function skippedReceipt(r: Reminder) {
+  return "I skipped the next alert. " + reminderReceipt(r);
+}
+
+function skipNext(r: Reminder, day: string | undefined, sent: number, source: string) {
+  const rule = r.repeat;
+  const unchanged = "I couldn’t skip that alert. I left the schedule alone.";
+  if (!rule) return unchanged;
+  if (day) {
+    const requested = Math.floor(pacificWall(sent) / civilDay) +
+      (day.toLowerCase() === "tomorrow" ? 1 : 0);
+    if (Math.floor(pacificWall(r.due) / civilDay) !== requested) return unchanged;
+  }
+  const next = rule.interval
+    ? r.due + rule.interval
+    : rule.calendar && nextCalendar(rule.calendar, r.due);
+  if (!next || next <= r.due || !Number.isFinite(new Date(next).getTime()))
+    return unchanged;
+  if (rule.remaining === 1 || (rule.until !== undefined && next > rule.until))
+    return "That’s the last alert. To end the series, cancel the reminder.";
+  if (rule.remaining !== undefined) rule.remaining--;
+  r.due = next;
+  r.changedBy = source;
+  return skippedReceipt(r);
+}
+
+function moveReminder(r: Reminder, value: string, sent: number, now: number, source: string) {
+  const unchanged = "I couldn’t move that reminder. I left the schedule alone.";
+  const clock = calendarParts(value);
+  const minute = !clock?.phrase ? clock?.minute : undefined;
+  const interval = /^(?:every|each) /i.test(value) ? durationMs(value) : undefined;
+  const rule = r.repeat;
+  // An explicit interval can only adjust an interval. A clock edit on a
+  // weekday series keeps the days, count, deadline and Pacific wall clock.
+  if (interval && !rule?.interval) return unchanged;
+  if (rule && !interval && (!rule.calendar || minute === undefined)) return unchanged;
+  const changed = minute !== undefined
+    ? pacificInstant(Math.floor(pacificWall(r.due) / civilDay) * civilDay, minute)
+    : computeSchedule(
+        { title: r.text, start: value, repeat: "", end: "" }, sent,
+      )?.due;
+  if (!changed || changed <= now || (rule?.until !== undefined && changed > rule.until))
+    return unchanged;
+  if (rule?.calendar && minute !== undefined) {
+    rule.calendar.minute = minute;
+    rule.label = calendarLabel(rule.label.replace(/ at .+ Pacific$/, ""), minute);
+  } else if (rule && interval) {
+    rule.interval = interval;
+    rule.label = reminderTime(value).toLowerCase();
+  }
+  r.due = changed;
+  r.changedBy = source;
+  return reminderReceipt(r);
 }
 
 // The recent signed request and the exact delivered question are the
@@ -873,6 +1012,7 @@ function previousReminder(
 function reminderTurn(text: string, ctx: Context) {
   const reference = reminderReference(text);
   const question = reminderQuestion(text);
+  const skip = skipRequest(text);
   const correction =
     /^(?:actually,? +(?:make (?:it|that) +)?|make (?:it|that) +|change (?:it|that) to +)(.+?)(?: +instead)?[.!]?$/i.exec(
       text,
@@ -922,6 +1062,7 @@ function reminderTurn(text: string, ctx: Context) {
     !name &&
     !question &&
     !move &&
+    !skip &&
     !afterReminderList &&
     !(position && selecting && prompt.text.startsWith("Which reminder should I cancel?")) &&
     !(
@@ -949,13 +1090,6 @@ function reminderTurn(text: string, ctx: Context) {
       )
         return stale;
       if (question && !reference) return question;
-      const turn = previousPhoneReply(db, ctx, sent, now, afterReminderList);
-      if (reference && !turn) return reference.fallback;
-      if (!turn)
-        return move && !prompt?.text.startsWith("Reminder ")
-          ? undefined
-          : stale;
-      const { request, reply } = turn;
       const source = digest(ctx.photonId);
       const list = db.personal?.reminders ?? [];
       if (
@@ -963,6 +1097,21 @@ function reminderTurn(text: string, ctx: Context) {
         db.personal?.cancellations?.includes(source)
       )
         return stale;
+      if (move || skip) {
+        const n = recentAlert(db, ctx, list, sent, now) ??
+          previousReminder(db, ctx, list, sent, now);
+        if (n === undefined) return;
+        if (!n) return stale;
+        const r = list[n - 1];
+        if (r.status !== "scheduled" || r.due <= now) return stale;
+        return skip
+          ? skipNext(r, skip[1], sent, source)
+          : moveReminder(r, move![1], sent, now, source);
+      }
+      const turn = previousPhoneReply(db, ctx, sent, now, afterReminderList);
+      if (reference && !turn) return reference.fallback;
+      if (!turn) return stale;
+      const { request, reply } = turn;
       if (reference) {
         const detail = reference.resolve(request.text);
         if (!detail) return reference.fallback;
@@ -1053,36 +1202,6 @@ function reminderTurn(text: string, ctx: Context) {
         const left = matches.filter(number => number !== n);
         db.personal.choice = remainingChoice(list, left, source, receipt, Date.parse(request.photonOrigin!.sentAt)+300_000);
         return receipt;
-      }
-      if (move) {
-        const n = previousReminder(db, ctx, list, sent, now);
-        if (n === undefined) return;
-        if (!n) return stale;
-        const r = list[n - 1];
-        // "Actually, 4 pm" changes the clock on the original Pacific day.
-        // A new relative delay starts when the correction was sent.
-        const clock = calendarParts(move[1]);
-        const changed =
-          clock && !clock.phrase && clock.minute !== undefined
-            ? pacificInstant(
-                Math.floor(pacificWall(r.due) / civilDay) * civilDay,
-                clock.minute,
-              )
-            : computeSchedule(
-                { title: r.text, start: move[1], repeat: "", end: "" },
-                sent,
-              )?.due;
-        if (
-          r.repeat ||
-          r.status !== "scheduled" ||
-          r.due <= now ||
-          !changed ||
-          changed <= now
-        )
-          return "I couldn’t move that reminder. I left the schedule alone.";
-        r.due = changed;
-        r.changedBy = source;
-        return reminderReceipt(r);
       }
       let plan = reminderAnswer(request.text, reply.text, text);
       if (!plan && reminderReference(request.text)) {
@@ -1390,12 +1509,11 @@ function scheduleParts(raw: string): ScheduleParts | undefined {
   const prefix = reminderRequest.exec(text);
   if (!prefix) return;
   const repeating = recurringReminder(request);
-  if (!repeating && !/\b(?:at|today|tomorrow|noon|midnight|on)\b/i.test(text))
-    return;
   let rest = text
     .slice(prefix[0].length)
     .trim()
     .replace(/,? (?:please|thanks)\d?$/i, "");
+  if (!repeating && !timeInActivity(rest)) return;
   let end = repeating ? (endPattern.exec(rest)?.[1] ?? "") : "";
   if (end) rest = rest.slice(0, -end.length).trim().replace(/,$/, "");
   // A second timing clause may follow the activity.
@@ -1410,13 +1528,13 @@ function scheduleParts(raw: string): ScheduleParts | undefined {
     rest = rest.slice(0, trailing.index).trim();
   }
   const before = /^(.+?) to (.+)$/i.exec(rest);
-  const after =
-    /^to (.+?)(?: ((?:in|at|on|tomorrow|today|noon|midnight)\b.*))?$/i.exec(
-      rest,
-    );
-  if (!before && !after) return;
-  const title = (after?.[1] ?? before![2]).trim();
-  let start = (after ? (after[2] ?? "") : before![1]).trim();
+  const activity = /^(?:to|about) (.+)$/i.exec(rest);
+  if (!before && !activity) return;
+  const parts = activity
+    ? activityAndTime(activity[1])
+    : { title: before![2], start: before![1] };
+  const title = parts.title.trim();
+  let start = parts.start.trim();
   if (cadence.test(start)) {
     if (repeat) return;
     repeat = start;
@@ -1435,7 +1553,8 @@ function scheduleParts(raw: string): ScheduleParts | undefined {
     /\b(?:until|twice|times|then|repeat|remind me)\b/i.test(title)
   )
     return;
-  if (!repeat && durationMs(start)) return;
+  // Keep the exact-title, punctuation-preserving path for direct delays.
+  if (!repeat && durationMs(start) && timedReminder.test(request)) return;
   return { title, start, repeat, end };
 }
 
@@ -1614,10 +1733,11 @@ export async function dispatchDueReminders(
         const r = db.personal?.reminders.find((item) => item.source === source);
         if (!r || !due(r) || r.due !== occurrence || r.owner !== pairing(db))
           return;
-        if (
-          r.repeat?.until !== undefined &&
-          (nowMs ?? Date.now()) > r.repeat.until
-        ) {
+        const end = r.repeat?.until;
+        // The timer polls every ten seconds. Permit one late poll at the
+        // exact inclusive boundary, never a backlog after the series ends.
+        if (end !== undefined &&
+            (nowMs ?? Date.now()) > end + (occurrence === end ? 15_000 : 0)) {
           r.status = "expired";
           return;
         }
@@ -1650,6 +1770,7 @@ export async function dispatchDueReminders(
           return;
         r.status = "accepted";
         const rule = r.repeat;
+        if (rule) r.lastOccurrence = occurrence;
         if (!rule || (rule.remaining !== undefined && --rule.remaining <= 0))
           return;
         // Advance from the original cadence to one future slot. Even after
@@ -1767,11 +1888,23 @@ function calendarParts(raw: string) {
     .toLowerCase()
     .replace(/ +/g, " ")
     .replace(/ (?:pacific(?: time)?|pt)$/, "");
+  // Accept “at 8 am tomorrow” as well as “tomorrow at 8 am”, but
+  // never discard a suffix. The remaining date still has to parse.
+  const timeFirst = /^(?:at )?(\d{1,2}(?::\d\d)? *[ap]\.?m\.?|\d\d:\d\d|noon|midnight) (.+)$/.exec(text);
+  if (timeFirst) {
+    const minute = clockMinute(timeFirst[1]);
+    if (minute !== undefined) return { phrase: timeFirst[2], minute };
+  }
+  const noAt = /^(.+?)(?:,)? (\d{1,2}(?::\d\d)? *[ap]\.?m\.?|\d\d:\d\d|noon|midnight)$/.exec(text);
+  if (noAt && !/\bat$/.test(noAt[1])) {
+    const minute = clockMinute(noAt[2]);
+    if (minute !== undefined) return { phrase: noAt[1], minute };
+  }
   const at = /^(?:(.+) )?at (.+)$/.exec(text);
   if (at) {
     const minute = clockMinute(at[2]);
     if (minute === undefined) return;
-    return { phrase: at[1] ?? "", minute };
+    return { phrase: at[1]?.replace(/,$/, "") ?? "", minute };
   }
   const minute = clockMinute(text);
   return { phrase: minute === undefined ? text : "", minute };
@@ -1784,7 +1917,12 @@ function calendarOrdinal(n: number) {
 }
 
 function weekdayIndex(name: string) {
-  return weekdayNames.findIndex((day) => day.toLowerCase() === name);
+  return weekdayNames.findIndex(
+    (day) =>
+      day.toLowerCase() === name ||
+      (/^(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)$/.test(name) &&
+        day.toLowerCase().startsWith(name)),
+  );
 }
 
 function firstCivilDay(
@@ -1797,17 +1935,24 @@ function firstCivilDay(
   const passed = (day: number) =>
     day < today ||
     (day === today && (pacificInstant(day, minute) ?? Infinity) <= anchorMs);
-  if (!spec || spec === "today") return today;
+  if (!spec || spec === "today" || spec === "tonight") return today;
   if (spec === "tomorrow") return today + civilDay;
-  const weekday = weekdayIndex(spec);
+  const weekday = weekdayIndex(spec.replace(/^(?:next|this) /, ""));
   if (weekday !== -1) {
     const day = today + ((weekday - date.getUTCDay() + 7) % 7) * civilDay;
+    if (spec.startsWith("next ") && day === today) return day + 7 * civilDay;
+    if (spec.startsWith("this ") && passed(day)) return;
     return passed(day) ? day + 7 * civilDay : day;
   }
   const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(spec);
   const named = /^([a-z]+) (\d{1,2})(st|nd|rd|th)?(?:,? (\d{4}))?$/.exec(spec);
   if (!iso && !named) return;
-  const month = iso ? Number(iso[2]) - 1 : monthNames.indexOf(named![1]);
+  const month = iso
+    ? Number(iso[2]) - 1
+    : monthNames.findIndex((name) =>
+        name === named![1] ||
+        (named![1].length === 3 && name.startsWith(named![1])) ||
+        (name === "september" && named![1] === "sept"));
   const n = Number(iso?.[3] ?? named?.[2]);
   if (month < 0 || month > 11 || n < 1 || n > 31) return;
   if (named?.[3] && named[2] + named[3] !== calendarOrdinal(n)) return;
@@ -1911,15 +2056,15 @@ function calendarSchedule(
   if (boundary === undefined) return;
   const due = nextCalendar(plan.calendar, Math.max(anchorMs, boundary - 1));
   if (due === undefined) return;
+  return { due, calendar: plan.calendar, label: calendarLabel(plan.label, minute) };
+}
+
+function calendarLabel(label: string, minute: number) {
   const h = Math.floor(minute / 60);
   const clock =
     (h % 12 || 12) +
     ":" +
     String(minute % 60).padStart(2, "0") +
     (h >= 12 ? " PM" : " AM");
-  return {
-    due,
-    calendar: plan.calendar,
-    label: plan.label + " at " + clock + " Pacific",
-  };
+  return label + " at " + clock + " Pacific";
 }

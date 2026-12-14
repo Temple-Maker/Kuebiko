@@ -19,6 +19,7 @@ body {
     sans-serif;
 }
 button,
+textarea,
 input {
   font: inherit;
   color: inherit;
@@ -41,6 +42,7 @@ button:hover:not(:disabled) {
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible,
+textarea:focus-visible,
 input:focus-visible {
   outline: 3px solid #dd692e;
   outline-offset: 3px;
@@ -453,7 +455,11 @@ form {
   border-radius: 32px;
   background: white;
 }
-form input {
+form > textarea {
+  field-sizing: content;
+  max-height: 7lh;
+  resize: none;
+  line-height: 1.5;
   background: none;
   min-width: 0;
   flex: 1;
@@ -850,4 +856,104 @@ li {
   display: inline-block;
   padding: 6px 0;
   text-underline-offset: 3px;
+}
+
+.channel-guide {
+  flex-basis: 100%;
+  grid-column: 1/-1;
+  line-height: 1.5;
+}
+.channel-marker {
+  margin: 14px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.web-task,
+.web-task > .web-actions {
+  flex-wrap: wrap;
+}
+.web-actions button.confirm-web {
+  background: var(--green);
+  color: white;
+  padding: 8px 14px;
+  border-radius: 24px;
+}
+.web-actions button.confirm-web:hover:not(:disabled) {
+  background: #18372d;
+}
+form > button {
+  flex-shrink: 0;
+}
+form .attach {
+  color: var(--green);
+  background: #edf4eb;
+  display: grid;
+  place-items: center;
+}
+form .attach:hover:not(:disabled) {
+  background: #dcebd9;
+}
+.private-preview {
+  width: min(440px, 94vw);
+  max-height: 88dvh;
+  padding: 22px;
+  margin: auto;
+  border-radius: 22px;
+  border: 1px solid #c6d1c5;
+  color: inherit;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.private-preview::backdrop {
+  background: #132b2390;
+}
+.private-preview h2 {
+  font-size: 21px;
+  margin: 0;
+}
+.private-preview p,
+.private-preview label {
+  font-size: 15px;
+}
+.private-preview input,
+.private-preview textarea {
+  display: block;
+  width: 100%;
+  font-size: 16px;
+  background: white;
+  padding: 10px;
+  margin: 8px 0 16px;
+  border: 1px solid #c6d1c5;
+  border-radius: 10px;
+}
+.private-preview strong {
+  display: block;
+  margin-bottom: 10px;
+}
+.private-preview .attachment-answer {
+  white-space: pre-wrap;
+  max-height: 28dvh;
+  overflow: auto;
+  background: #edf4eb;
+  padding: 12px;
+  border-radius: 12px;
+}
+.private-preview > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.private-preview button {
+  width: auto;
+  border-radius: 24px;
+  padding: 8px 18px;
+  font-size: 16px;
+}
+.private-preview button:first-child {
+  color: var(--green);
+  background: #edf4eb;
+}
+.private-preview button:first-child:hover {
+  color: white;
 }

@@ -33,13 +33,13 @@ function localDay(ms: number) {
   return Date.UTC(field("year"), field("month") - 1, field("day"));
 }
 
-function when(ms: number, relativeTo?: number) {
+function when(ms: number, relativeTo?: number, absolute = false) {
   const instant = localDay(ms);
   const anchor = relativeTo === undefined ? undefined : localDay(relativeTo);
   const day =
-    instant === anchor
+    !absolute && instant === anchor
       ? ""
-      : anchor !== undefined && instant - anchor === 86_400_000
+      : !absolute && anchor !== undefined && instant - anchor === 86_400_000
         ? "tomorrow "
         : date.format(ms) +
           (anchor === undefined ||
@@ -86,13 +86,24 @@ function cadence(r: Schedule, anchor?: number) {
   );
 }
 
-export function reminderReceipt(r: Schedule) {
+// Keep the previous exact format verifiable for replies to an acknowledgment
+// that was sent just before the server restarted.
+function receipt(r: Schedule, absolute: boolean, fromWeb = false) {
   const what = activity(r.text);
-  const first = when(r.due, r.createdAt);
+  const first = (absolute ? "on " : "") + when(r.due, r.createdAt, absolute);
   const timing = r.repeat
     ? cadence(r, r.createdAt) + ", starting " + first
     : first;
-  return "I’ll remind you to " + what + " " + timing + ".";
+  const lead = fromWeb ? "I’ll remind you by iMessage to " : "I’ll remind you to ";
+  return lead + what + " " + timing + ".";
+}
+
+export function reminderReceipt(r: Schedule, fromWeb = false) {
+  return receipt(r, true, fromWeb);
+}
+
+export function matchesReminderReceipt(r: Schedule, text: string) {
+  return text === reminderReceipt(r) || text === receipt(r, false);
 }
 
 export function reminderTiming(r: Schedule) {

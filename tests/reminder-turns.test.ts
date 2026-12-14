@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/photon/webhook/route";
+import { POST as consoleChat } from "@/app/api/chat/route";
+import { sendPhoton } from "@/lib/adapters/photon";
 import { config } from "@/lib/config";
 import { read, update, type DB } from "@/lib/store";
-import { dispatchDueReminders } from "@/lib/personal/tasks";
+import { dispatchDueReminders, handleTaskText } from "@/lib/personal/tasks";
 
 vi.mock("@photon-ai/api", () => ({
   Photon: class {
@@ -547,4 +549,202 @@ it("handles a change of mind after the first alert without a planning call", asy
   expect(timers().map(r => r.status)).toEqual(["canceled"]);
   expect(await dispatchDueReminders(notify, clock + 240_000)).toBe(0);
   expect(notify).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["Remind me to check on the laundry tomorrow morning", "9 am", "check on the laundry", "2026-12-14T09:00:00-08:00"],
+  ["Remind me to check in with Sam next Tuesday at 8", "PM", "check in with Sam", "2026-12-15T20:00:00-08:00"],
+] as const)("keeps the complete activity through a short answer to %s", async (text, answer, title, when) => {
+  const question = await message(text);
+  expect(question.text).toContain("?");
+  expect(timers()).toHaveLength(0);
+  await message(answer, question.providerId);
+  expect(timers()).toMatchObject([{text: title, due: Date.parse(when)}]);
+});
+
+it.each([
+  ["Remind me to call Mom Friday at 5 pm", "call Mom"],
+  ["Remind me to call Mom Friday 5 pm", "call Mom"],
+  ["Remind me Friday at 5 pm to call Mom", "call Mom"],
+  ["Remind me to call Mom at 5 pm Friday", "call Mom"],
+  ["Remind me to call Mom at 5pm on Friday", "call Mom"],
+  ["Remind me at 5 pm on Friday to call Mom", "call Mom"],
+  ["Remind me to check in with Sam next Friday at 5pm", "check in with Sam"],
+  ["Remind me to check on the laundry Fri at 5 PM", "check on the laundry"],
+  ["Remind me to call Mom December 18 at 5 pm", "call Mom"],
+])("shows and saves the actual date for %s", async (text, title) => {
+  const receipt = await message(text);
+  expect(receipt.text).toContain("on Fri, Dec 18 at 5:00 PM PST");
+  expect(timers()).toMatchObject([{
+    text: title, due: Date.parse("2026-12-18T17:00:00-08:00"),
+  }]);
+});
+
+it.each([
+  "Remind me in 10 minutes to check the laundry and in 20 minutes to take it out",
+  "Remind me in 10 minutes to check the laundry, then remind me in 20 minutes to take it out.",
+  "Remind me in 10 minutes to stretch, and again in 20 minutes",
+  "Remind me at 8 pm to feed the dog and at 9 pm to close the gate",
+  "Remind me to call Mom 5 days from now at 4 pm",
+])("keeps an extra time out of the title in %s", async (text) => {
+  const receipt = await message(text);
+  expect(receipt.text).toContain("separately");
+  expect(timers()).toEqual([]);
+});
+
+async function sendAlert(text: string, id: string) {
+  await sendPhoton(text, id);
+  return !!read().messages.find(m => m.id === id)?.providerId;
+}
+
+async function firstRepeat() {
+  await message("Remind me to stretch every 10 minutes");
+  await message("Remind me to water plants every 2 minutes");
+  vi.setSystemTime(clock + 127_000);
+  expect(await dispatchDueReminders(sendAlert)).toBe(1);
+  const alert = read().messages.at(-1)!;
+  vi.setSystemTime(clock + 130_000);
+  return alert;
+}
+
+it.each([
+  ["Stop", true],
+  ["Cancel it", true],
+  ["Cancel the reminder", true],
+  ["Stop reminding me to water plants", true],
+  ["Stop", false],
+  ["Cancel it", false],
+] as const)("cancels the matching alert with %s, inline %s", async (text, inline) => {
+  const alert = await firstRepeat();
+  const answer = await message(text, inline ? alert.providerId : undefined);
+  expect(answer.text).toMatch(/canceled.*water plants/i);
+  expect(timers().map(r => r.status)).toEqual(["scheduled", "canceled"]);
+  expect(await dispatchDueReminders(sendAlert, clock + 240_000)).toBe(0);
+});
+
+it.each(["stale", "duplicate", "failed", "changed", "wrong parent", "wrong number", "approval", "second alert"])(
+  "does not retarget or cancel on a %s reply", async (kind) => {
+    const alert = await firstRepeat();
+    update(db => {
+      const original = db.messages.at(-1)!;
+      if (kind === "duplicate") db.messages.unshift({ ...original });
+      if (kind === "changed") original.text = "Time to stretch.";
+      if (kind === "failed") original.failed = true;
+      if (kind === "approval") db.approvals.push({ status: "pending" } as DB["approvals"][number]);
+    });
+    if (kind === "stale") vi.setSystemTime(clock + 430_000);
+    if (kind === "second alert") {
+      vi.setSystemTime(clock + 241_000);
+      expect(await dispatchDueReminders(sendAlert)).toBe(1);
+    }
+    await message(kind === "wrong number" ? "Cancel reminder 1" : "Stop",
+      kind === "wrong parent" ? randomUUID() : alert.providerId);
+    expect(timers().map(r => r.status)).toEqual(["scheduled", "scheduled"]);
+    if (kind === "approval") expect(read().approvals[0].status).toBe("pending");
+  },
+);
+
+it.each([1, 7_000, 10_001, 60_000])("applies bounded tolerance to a final poll delayed %d ms", async delay => {
+  await message("Remind me to stretch every 20 minutes for an hour");
+  for (let i = 1; i <= 3; i++) {
+    vi.setSystemTime(clock + i * 1_200_000 + delay);
+    expect(await dispatchDueReminders(sendAlert)).toBe(i === 3 && delay > 15_000 ? 0 : 1);
+    expect(await dispatchDueReminders(sendAlert)).toBe(0);
+  }
+  expect(timers()[0].status).toBe(delay > 15_000 ? "expired" : "accepted");
+});
+
+async function webRequest(text: string, token: string) {
+  const response = await consoleChat(new Request("http://localhost/api/chat", {
+    method: "POST", headers: {
+      "Content-Type": "application/json", cookie: "app_token=" + token,
+    },
+    body: JSON.stringify({ text, webReminderId: "web_000000000000" }),
+  }));
+  return (await response.json()).reply as string;
+}
+
+it.each(["valid", "no cookie", "wrong cookie", "no app token", "disabled", "timer off", "unpaired", "mock"])(
+  "schedules from an opted-in authenticated console only (%s)", async mode => {
+    vi.stubEnv("APP_TOKEN", mode === "no app token" ? "" : "fixture");
+    vi.stubEnv("KUEBIKO_WEB_REMINDERS", mode === "disabled" ? "0" : "1");
+    vi.stubEnv("KUEBIKO_REMINDERS", mode === "timer off" ? "0" : "1");
+    if (mode === "unpaired") update(db => { delete db.photonSpace; });
+    if (mode === "mock") config.photon.mock = true;
+    const reply = await webRequest("Remind me to call Mom Friday at 5 pm",
+      mode === "no cookie" ? "" : mode === "wrong cookie" ? "other" : "fixture");
+    if (mode !== "valid") {
+      expect(reply).toContain("paired phone");
+      expect(timers()).toEqual([]);
+      return;
+    }
+    expect(reply).toContain("by iMessage");
+    expect(reply).toContain("Fri, Dec 18 at 5:00 PM PST");
+    expect((await message("My reminders")).text).toContain("call Mom");
+    vi.setSystemTime(Date.parse("2026-12-18T17:00:01-08:00"));
+    expect(await dispatchDueReminders(sendAlert)).toBe(1);
+    expect(read().messages.at(-1)?.text).toBe("Time to call Mom.");
+    expect(await dispatchDueReminders(sendAlert)).toBe(0);
+  },
+);
+
+it("preserves weekdays and the count across a clock edit and a single skip", async () => {
+  const receipt = await message("Remind me to stretch every weekday at 9 am for 3 times");
+  const moved = await message("Actually, 10 am instead.", receipt.providerId);
+  expect(moved.text).toContain("every weekday at 10:00 AM Pacific");
+  const skipped = await message("Cancel just tomorrow’s reminder", moved.providerId);
+  expect(skipped.text).toContain("skipped");
+  expect(skipped.text).toContain("Tue, Dec 15 at 10:00 AM PST");
+  const send = vi.fn().mockResolvedValue(true);
+  const monday = Date.parse("2026-12-14T10:00:00-08:00");
+  expect(await dispatchDueReminders(send, monday)).toBe(0);
+  for (let day = 1; day <= 3; day++)
+    expect(await dispatchDueReminders(send, monday + day * 86_400_000)).toBe(day <= 2 ? 1 : 0);
+});
+
+it("preserves a series deadline and supports a retraction after a skip", async () => {
+  await message("Remind me to stretch every 10 minutes for an hour");
+  const moved = await message("Actually, every 15 minutes instead.");
+  expect(moved.text).toContain("every 15 minutes until 2:00 PM PST");
+  const skipped = await message("Skip the next one.");
+  expect(skipped.text).toContain("at 1:30 PM PST");
+  expect((await message("Cancel it", skipped.providerId)).text).toMatch(/canceled.*stretch/);
+  expect(timers()[0].status).toBe("canceled");
+});
+
+it.each([
+  "Actually, every 2 hours instead.",
+  "Skip tomorrow’s reminder.",
+  "Skip the next one if it rains.",
+])("does not extend the schedule or guess which event to skip for %s", async text => {
+  await message("Remind me to stretch every 10 minutes for an hour");
+  const before = timers();
+  await message(text);
+  expect(timers()).toEqual(before);
+});
+
+it("permits a skip after the right alert, then continues at the original cadence", async () => {
+  const alert = await firstRepeat();
+  expect((await message("Skip the next one", alert.providerId)).text).toContain("skipped");
+  expect(await dispatchDueReminders(sendAlert, clock + 240_000)).toBe(0);
+  vi.setSystemTime(clock + 360_000);
+  expect(await dispatchDueReminders(sendAlert)).toBe(1);
+  expect(read().messages.at(-1)?.text).toBe("Time to water plants.");
+});
+
+it("does not treat a pasted quote or a prior web request as a new schedule", async () => {
+  vi.stubEnv("APP_TOKEN", "fixture");
+  vi.stubEnv("KUEBIKO_REMINDERS", "1");
+  vi.stubEnv("KUEBIKO_WEB_REMINDERS", "1");
+  const text = "Remind me in 10 minutes to pick up the mail";
+  for (const phrase of ["The email says “" + text + "”", "Don’t remind me in 10 minutes to read"])
+    await webRequest(phrase, "fixture");
+  expect(timers()).toEqual([]);
+  const webReminderId = read().messages.findLast(m => m.direction === "in")!.id;
+  await handleTaskText(text, { by: "web", webReminderId });
+  expect(timers()).toEqual([]);
+  await webRequest(text, "fixture");
+  const request = read().messages.findLast(m => m.direction === "in")!;
+  await handleTaskText(text, { by: "web", webReminderId: request.id });
+  expect(timers()).toHaveLength(1);
 });

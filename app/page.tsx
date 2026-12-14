@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { AttachmentChat } from "./attachment-chat";
 import type { Family, Fact } from "@/lib/family/record";
 import type { activityReview } from "@/lib/agent/feedback";
 import type { Message, Run } from "@/lib/store";
@@ -23,6 +24,8 @@ type ViewRun = Pick<
   eventCount: number;
 };
 type WebJob = {
+  review?: "fill" | "submit" | "book";
+  reviewId?: string;
   status: "running" | "needs_input" | "succeeded" | "failed" | "uncertain";
   detail: string;
   host?: string;
@@ -34,6 +37,8 @@ type ChatRecord = Message & {
   researchLinks?: string[];
 };
 type State = {
+  webReminders?: boolean;
+  webMedia?: boolean;
   approvalId?: string;
   webJob?: WebJob;
   family?: Family;
@@ -47,14 +52,13 @@ type State = {
 const prompts = [
   "Personal tools",
   "My tasks",
-  "What's in my inbox?",
-  "Appointment providers",
-];
-const clinicPrompts = [
-  "Fill out a form",
-  "Book an appointment",
+  "My reminders",
   "My appointments",
+  "Appointment providers",
+  "Web searches left",
+  "Test inbox",
 ];
+const clinicPrompts = ["Fill out a form", "Book an appointment"];
 const familyPrompts = [
   "Can you pay Maya’s therapy bill?",
   "What’s coming up for Maya?",
@@ -140,15 +144,21 @@ function Limits({ limits }: { limits: State["limits"] }) {
 function Suggestions({
   busy,
   send,
+  webReminders,
 }: {
   busy: boolean;
   send: (prompt: string) => void;
+  webReminders?: boolean;
 }) {
   const promptButton = (prompt: string) => {
     const request =
-      prompt === "Book an appointment" || prompt === "Fill out a form"
-        ? prompt + " at Bright Steps"
-        : prompt;
+      prompt === "Test inbox"
+        ? "What's in my inbox?"
+        : prompt === "Web searches left"
+          ? "How many web searches do I have left?"
+          : prompt === "Book an appointment" || prompt === "Fill out a form"
+            ? prompt + " at Bright Steps"
+            : prompt;
     return (
       <button key={prompt} disabled={busy} onClick={() => send(request)}>
         {prompt}
@@ -159,6 +169,12 @@ function Suggestions({
     <div className="prompts">
       {prompts.map(promptButton)}
       <a href="/preferences">Contact details</a>
+      <small className="channel-guide">
+        {webReminders
+          ? "Set reminders here for delivery by iMessage."
+          : "Set new reminders on your paired phone."}{" "}
+        Use your phone for personal email and Cal.com bookings.
+      </small>
       <div
         className="clinic-prompts"
         role="group"
@@ -507,14 +523,20 @@ function WebTask({
   stale,
   busy,
   onStop,
+  onConfirm,
+  reviewShown,
 }: {
   job: WebJob;
   stale: boolean;
   busy: boolean;
   onStop: () => void;
+  onConfirm: (text: string) => void;
+  reviewShown: boolean;
 }) {
   const running = job.status === "running";
-  const viewer = running && !stale && job.viewerUrl;
+  const viewer =
+    (running || job.status === "needs_input") && !stale && job.viewerUrl;
+  const confirm = job.review === "book" ? "Confirm booking" : "Submit form";
   return (
     <div className={"working web-task " + job.status}>
       <div role="status">
@@ -528,6 +550,9 @@ function WebTask({
           {job.events} {job.events === 1 ? "event" : "events"}
         </div>
         <span>{job.detail}</span>
+        {job.review && !job.reviewId && (
+          <b>Review and reply on your paired phone.</b>
+        )}
       </div>
       {(running || job.status === "needs_input") && (
         <div className="web-actions">
@@ -535,6 +560,17 @@ function WebTask({
             <a href={viewer} target="_blank" rel="noreferrer">
               Watch live ↗
             </a>
+          )}
+          {job.reviewId && (
+            <button
+              className="confirm-web"
+              disabled={busy || stale}
+              onClick={() =>
+                onConfirm(reviewShown ? confirm : "Resume web task")
+              }
+            >
+              {reviewShown ? confirm : "Review again"}
+            </button>
           )}
           <button disabled={busy} onClick={onStop}>
             Stop web task
@@ -638,10 +674,21 @@ function Activity({
     </div>
   );
 }
+function reviewIds(state: State) {
+  return {
+    approvalId: state.approvalId,
+    webMailId: state.messages.findLast((m) => m.channel === "console")?.id,
+    webReviewId: state.webJob?.reviewId,
+  };
+}
+
 export default function Home() {
   const [state, setState] = useState<State>();
   const [tab, setTab] = useState("Chat");
   const [draft, setDraft] = useState("");
+  // Polling may replace a review while the owner types in another tab.
+  // Typed confirmations stay bound to the state at the first keystroke.
+  const typedReview = useRef<ReturnType<typeof reviewIds> | null>(null);
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
   const [sendError, setSendError] = useState(false);
@@ -656,7 +703,6 @@ export default function Home() {
   const job = state?.webJob;
   const webActive = job?.status === "running" || job?.status === "needs_input";
   const idle = !active && !webActive;
-  const outcome = last?.current && idle && (last.error || last.summary);
   const pending = waiting && state?.approvalId;
   // Runs are newest first. Never fall back to an older successful booking.
   const booking = state?.runs.find(
@@ -720,12 +766,30 @@ export default function Home() {
     active,
     job?.status,
     waiting,
-    outcome,
     offerEmail,
     panel,
     stale,
     sendError,
   ]);
+  useEffect(() => {
+    const thread = log.current;
+    if (!thread) return;
+    // Preserve the most recent answer when rotating a phone or opening the keyboard.
+    let pinned = true;
+    const track = () => {
+      pinned =
+        thread.scrollHeight - thread.scrollTop - thread.clientHeight < 32;
+    };
+    const resize = new ResizeObserver(() => {
+      if (pinned && (!empty || panel)) thread.scrollTop = thread.scrollHeight;
+    });
+    thread.addEventListener("scroll", track);
+    resize.observe(thread);
+    return () => {
+      thread.removeEventListener("scroll", track);
+      resize.disconnect();
+    };
+  }, [tab, empty, panel, !!state]);
   useEffect(() => {
     if (panel)
       log.current
@@ -741,7 +805,12 @@ export default function Home() {
       const r = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, approvalId: state.approvalId }),
+        body: JSON.stringify({
+          text,
+          ...(fromInput && typedReview.current
+            ? typedReview.current
+            : reviewIds(state)),
+        }),
       });
       if (!r.ok) throw Error();
       if (fromInput) setDraft((value) => (value === text ? "" : value));
@@ -756,8 +825,16 @@ export default function Home() {
   const webTask = job && (
     <WebTask
       job={job}
+      reviewShown={
+        state?.messages.findLast((m) => m.channel === "console")?.text ===
+        job.detail
+      }
       busy={busy}
       stale={stale}
+      onConfirm={(text) => {
+        setTab("Chat");
+        void send(text);
+      }}
       onStop={() => {
         setTab("Chat");
         void send("stop web task");
@@ -871,30 +948,35 @@ export default function Home() {
                     <small>Leave out passwords and payment details.</small>
                   </div>
                 )}
-                {state.messages.map((m) => (
-                  <ChatMessage
-                    key={m.id}
-                    message={m}
-                    onSteps={() => setTab("Activity")}
-                  />
+                {state.messages.map((m, i, messages) => (
+                  <Fragment key={m.id}>
+                    {messages[i - 1]?.channel !== m.channel && (
+                      <div className="channel-marker">
+                        {m.channel === "photon"
+                          ? m.mocked
+                            ? "Test messages"
+                            : "iMessage"
+                          : "Web chat"}
+                        {m.at && (
+                          <time dateTime={m.at}>
+                            {" "}
+                            ·{" "}
+                            {new Date(m.at).toLocaleString("en-US", {
+                              month: "short",
+                              day: "numeric",
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })}
+                          </time>
+                        )}
+                      </div>
+                    )}
+                    <ChatMessage
+                      message={m}
+                      onSteps={() => setTab("Activity")}
+                    />
+                  </Fragment>
                 ))}
-                {outcome &&
-                  !state.messages.some(
-                    (m) => m.direction === "out" && m.text.includes(outcome),
-                  ) && (
-                    <div className={"outcome " + last.status}>
-                      <strong>
-                        {runTitle(last)} · {statusLabels[last.status]}
-                      </strong>
-                      <div>{outcome}</div>
-                    </div>
-                  )}
-                {idle &&
-                  job &&
-                  !state.messages.some(
-                    (m) => m.direction === "out" && m.text.includes(job.detail),
-                  ) &&
-                  webTask}
                 {busy && <div className="sending">Sending…</div>}
                 {idle && (
                   <div
@@ -906,17 +988,23 @@ export default function Home() {
                         <button
                           disabled={busy}
                           aria-describedby="booking-email-hint"
-                          onClick={() => send("Email my booking confirmation")}
+                          onClick={() =>
+                            send("Email my Bright Steps booking confirmation")
+                          }
                         >
-                          Email confirmation
+                          Email test confirmation
                         </button>
                         <small id="booking-email-hint">
-                          Review a draft for your latest booking.
+                          Review the Bright Steps email for the test inbox.
                         </small>
                       </div>
                     )}
                     <div id="suggestion-list" hidden={panel !== "suggestions"}>
-                      <Suggestions busy={busy} send={send} />
+                      <Suggestions
+                        busy={busy}
+                        send={send}
+                        webReminders={state.webReminders}
+                      />
                     </div>
                   </div>
                 )}
@@ -924,7 +1012,9 @@ export default function Home() {
                   <div id="feedback" hidden={panel !== "feedback"}>
                     {last ? (
                       <>
-                        <p>Send feedback on your last request</p>
+                        <p>
+                          Feedback on {runTitle(last)} · {dates(last.startedAt)}
+                        </p>
                         <div className="prompts">
                           {feedback.map((option) => (
                             <button
@@ -1025,7 +1115,7 @@ export default function Home() {
                         disabled={busy}
                         onClick={() => send("What did you do?")}
                       >
-                        What did you do?
+                        Last clinic task
                       </button>
                     )}
                     <button
@@ -1045,12 +1135,27 @@ export default function Home() {
                     if (canSend) void send(draft, true);
                   }}
                 >
-                  <input
+                  {state.webMedia && idle && <AttachmentChat disabled={busy} />}
+                  <textarea
+                    rows={1}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === "Enter" &&
+                        !e.shiftKey &&
+                        !e.nativeEvent.isComposing
+                      ) {
+                        e.preventDefault();
+                        if (canSend) void send(draft, true);
+                      }
+                    }}
                     maxLength={7500}
                     value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={(e) => {
+                      if (!draft.trim()) typedReview.current = reviewIds(state);
+                      setDraft(e.target.value);
+                    }}
                     placeholder={
-                      idle ? "Type a task or question…" : "Reply to Florence…"
+                      idle ? "Message Florence…" : "Reply to Florence…"
                     }
                     enterKeyHint="send"
                     aria-label="Message Florence"

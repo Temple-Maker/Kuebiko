@@ -7,9 +7,9 @@ import { POST } from "@/app/api/primitive/webhook/route";
 import { config } from "@/lib/config";
 import { ingest } from "@/lib/family/record";
 import samples from "@/lib/family/mail.json";
-import { handleMailText as chat } from "@/lib/mailbox";
+import { handleMailText } from "@/lib/mailbox";
 import { mailbox } from "@/lib/mailbox/state";
-import { read } from "@/lib/store";
+import { id, now, read, update } from "@/lib/store";
 import * as tracing from "@/lib/tracing";
 
 const address = "inbox@synthetic-test.primitive.email";
@@ -17,6 +17,35 @@ const secret = crypto.randomBytes(32).toString("hex");
 const request =
   "Draft an email to my test inbox saying Please confirm the visit.";
 const network = vi.fn<typeof fetch>();
+
+// Mirror the real console transport, including its client-visible message ID.
+function consoleTurn(direction: "in" | "out", text: string) {
+  update((db) =>
+    db.messages.push({
+      id: id("web"),
+      at: now(),
+      channel: "console",
+      direction,
+      text,
+    }),
+  );
+}
+
+function webRequest(text: string) {
+  const prompt = read().messages.findLast((m) => m.channel === "console");
+  const webMailId = prompt
+    ? crypto.createHash("sha256").update(prompt.id).digest("hex").slice(0, 24)
+    : "unbound";
+  consoleTurn("in", text);
+  return { by: "web", webMailId };
+}
+
+async function chat(text: string, ctx?: Parameters<typeof handleMailText>[1]) {
+  if (ctx) return handleMailText(text, ctx);
+  const reply = await handleMailText(text, webRequest(text));
+  if (reply !== undefined) consoleTurn("out", reply);
+  return reply;
+}
 
 beforeEach(() => {
   const { dataDir, primitive } = config;
@@ -140,6 +169,13 @@ it("updates family facts from matched fixtures only and never executes mail", as
   expect(network).not.toHaveBeenCalled();
 });
 
+it("shows real receipt timestamps in Pacific time across UTC midnight", async () => {
+  const note = event();
+  note.email.received_at = "2026-12-14T00:08:00.000Z";
+  await post(JSON.stringify(note));
+  expect(await chat("read email 1")).toContain("Dec 13, 2026, 4:08 PM PST");
+});
+
 it("shows the actual local seed, then persists a newly delivered test note", async () => {
   config.primitive.from = "";
   expect(await chat("check my email")).toMatch(/empty/);
@@ -179,6 +215,7 @@ it("requires the exact approval, never a bare yes or an embedded instruction", a
   expect(mailbox().inbox).toEqual([]);
   expect(mailbox().draft?.body).toBe("Please confirm the visit.");
   expect(await chat("draft email: Change the text")).toContain("already");
+  expect(await chat("email status")).toContain("Please confirm the visit.");
   expect(await chat("cancel email")).toContain("discarded");
   expect(await chat("send email")).toContain("Nothing sent");
   expect(mailbox().inbox).toEqual([]);
@@ -232,7 +269,11 @@ it("submits one self-addressed Primitive request and waits for the signed receip
   );
   expect(draft).toContain(address);
   expect(network).not.toHaveBeenCalled();
-  const results = await Promise.all([chat("send email"), chat("send email")]);
+  const approval = webRequest("send email");
+  const results = await Promise.all([
+    chat("send email", approval),
+    chat("send email", approval),
+  ]);
   expect(results.join(" ")).toMatch(/confirmed delivery.*Nothing sent/);
   expect(network).toHaveBeenCalledTimes(1);
   const [url, init] = network.mock.calls[0];

@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Photon } from "@photon-ai/api";
 import { z } from "zod";
 import { config } from "../lib/config";
-import { reminderAlert, reminderReceipt } from "../lib/personal/reminder-copy";
+import { matchesReminderReceipt, reminderAlert } from "../lib/personal/reminder-copy";
 import { matchesInbound, pairing } from "../lib/personal/tasks";
 import { read, type DB, type Message } from "../lib/store";
 
@@ -123,7 +123,7 @@ function evidence(db: Ledger) {
   if (
     replies.length !== 1 ||
     !accepted(ack) ||
-    (ack.text !== reminderReceipt(item) &&
+    (!matchesReminderReceipt(item, ack.text) &&
       ack.text !== `Reminder ${rows.length} set for ${pacific.format(due)}. ${item.text}`)
   )
     return "unmatched_ack";

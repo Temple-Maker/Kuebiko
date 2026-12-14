@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { config } from "../config";
-import { latestBooking } from "../mailbox/booking";
+import type { Context } from "../autonomy/state";
+import { savedReservations } from "./confirmed";
+import { bookingSelection, latestBooking } from "../mailbox/booking";
 
 // The clinic stores UTC instants. Reject local times and dates that the JS
 // parser silently rolls into the next month.
@@ -68,18 +70,14 @@ function currentEvent() {
   return { id, start, stamp, label: slot.label };
 }
 
-export function handleCalendarText(text: string): string | undefined {
-  const prompt = text
-    .trim()
-    .replace(/\s+/g, " ")
-    .replace(/^(?:(?:can|could|would) you )?(?:please )?/i, "");
-  const match =
-    /^(add|save|export) (?:(?:my|this|the) )?(?:booking|appointment|visit)( to (?:my |the )?calendar)?[.!?]?$/i.exec(
-      prompt,
-    );
-  if (!match || (!match[2] && match[1].toLowerCase() !== "export")) return;
-
-  const event = currentEvent();
+export function handleCalendarText(
+  text: string,
+  ctx?: Context,
+): string | undefined {
+  const selection = bookingSelection(text, "export", ctx);
+  if (!selection) return;
+  if (selection.kind === "question") return selection.text;
+  const event = selection.kind === "cal" ? selection.booking : currentEvent();
   if (!event)
     return "I couldn’t verify a current booking to export. Your calendar hasn’t changed.";
   const base = URL.parse(config.appUrl);
@@ -91,6 +89,10 @@ export function handleCalendarText(text: string): string | undefined {
     return "Calendar export needs a protected Florence app link. Your calendar hasn’t changed.";
   const url = new URL("/api/calendar", base.origin);
   url.searchParams.set("event", event.id);
+  if (selection.kind === "cal") {
+    const booking = selection.booking;
+    return `Your saved Cal.com appointment with ${booking.alias} starts ${booking.label}.${booking.length ? "" : " Only the start time was supplied."} Check the provider for changes. Open this .ics file in a browser signed in to Florence, then save or import it in your calendar.\n${url.href}`;
+  }
   return `The test booking starts ${event.label}. Only the start time was supplied. Open this .ics file in a browser signed in to Florence, then save or import it in your calendar.\n${url.href}`;
 }
 
@@ -98,8 +100,11 @@ const timestamp = (d: Date) =>
   d.toISOString().slice(0, 19).replace(/[-:]/g, "") + "Z";
 
 export function calendarFile(id: string) {
-  const event = currentEvent();
-  if (!event || event.id !== id) return;
+  const cal = savedReservations().find((row) => row.id === id);
+  const test = cal ? undefined : currentEvent();
+  if (!cal && (!test || test.id !== id)) return;
+  const start = cal ? new Date(cal.start) : test!.start;
+  const stamp = cal ? new Date(cal.confirmedAt ?? Date.now()) : test!.stamp;
   // All values are fixed ASCII or generated locally. No user-supplied text,
   // invitations, reminders, or assumed end time.
   return [
@@ -107,10 +112,15 @@ export function calendarFile(id: string) {
     "VERSION:2.0",
     "PRODID:-//Kuebiko//Florence//EN",
     "BEGIN:VEVENT",
-    `UID:${event.id}@kuebiko.example`,
-    `DTSTAMP:${timestamp(event.stamp)}`,
-    `DTSTART:${timestamp(event.start)}`,
-    "SUMMARY:Bright Steps test appointment",
+    `UID:${id}@kuebiko.example`,
+    `DTSTAMP:${timestamp(stamp)}`,
+    `DTSTART:${timestamp(start)}`,
+    ...(cal?.length
+      ? [`DTEND:${timestamp(new Date(cal.start + cal.length * 60000))}`]
+      : []),
+    cal
+      ? "SUMMARY:Cal.com appointment"
+      : "SUMMARY:Bright Steps test appointment",
     "END:VEVENT",
     "END:VCALENDAR",
     "",

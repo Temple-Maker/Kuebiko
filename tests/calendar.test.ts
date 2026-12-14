@@ -69,9 +69,14 @@ function book(db: DB, id = "private-run", time = start, display = label) {
 }
 
 beforeEach(() => {
-  const saved = { dataDir: config.dataDir, appUrl: config.appUrl };
+  const saved = {
+    dataDir: config.dataDir,
+    appUrl: config.appUrl,
+    primitive: config.primitive,
+  };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuebiko-calendar-"));
   config.dataDir = dir;
+  config.primitive = { ...saved.primitive, mock: true, from: "" };
   config.appUrl = `https://user:password@florence.example/home?token=${token}#private`;
   vi.stubEnv("APP_TOKEN", token);
   const network = vi.fn().mockRejectedValue(new Error("offline"));
@@ -241,4 +246,74 @@ it("leaves other commands alone and handles an empty ledger", () => {
     expect(chat(text)).toBeUndefined();
   expect(chat("export appointment")).toMatch(/couldn’t verify/);
   expect(fs.readdirSync(config.dataDir)).toEqual([]);
+});
+
+it("asks before choosing between real and test receipts, including a short web answer", async () => {
+  vi.stubEnv("KUEBIKO_AUTONOMY", "1");
+  vi.stubEnv("OPENAI_API_KEY", "offline");
+  vi.stubEnv(
+    "KUEBIKO_CAL_EVENT",
+    JSON.stringify({
+      alias: "Coach",
+      eventTypeId: 42,
+      free: true,
+      attendeeEmail: "me@example.org",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(config.dataDir, "cal-confirmation.json"),
+    JSON.stringify({
+      uid: "cal-private",
+      status: "accepted",
+      start: "2026-12-14T18:00:00Z",
+      length: 30,
+      price: 0,
+    }),
+  );
+  update(book);
+  const { POST } = await import("@/app/api/chat/route");
+  async function ask(text: string, webMailId?: string) {
+    const response = await POST(
+      new Request(origin + "/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text, webMailId }),
+      }),
+    );
+    return (await response.json()).reply as string;
+  }
+  const question = await ask("Add my appointment to my calendar");
+  expect(question).toContain("Which booking should I export");
+  expect(question).not.toContain("https://");
+  const real = await ask("Cal.com");
+  expect(real).toContain("Coach");
+  expect(await GET(request(real.split("\n").at(-1)!)).text()).toContain(
+    "SUMMARY:Cal.com",
+  );
+  expect(await ask("Export my appointment")).toBe(question);
+  const clinic = await ask("Bright Steps");
+  expect(clinic).toContain("test booking");
+  expect(await GET(request(clinic.split("\n").at(-1)!)).text()).toContain(
+    "SUMMARY:Bright Steps",
+  );
+  expect(await ask("Email my booking confirmation")).toContain(
+    "Which booking should I email",
+  );
+  expect(await ask("Cal.com")).toContain("paired phone");
+  expect(await ask("Email my booking confirmation")).toContain(
+    "Which booking should I email",
+  );
+  expect(await ask("Bright Steps")).toContain("Bright Steps test appointment");
+  const { GET: state } = await import("@/app/api/state/route");
+  const current = async () => (await (await state()).json()).messages.at(-1).id;
+  expect(await ask("discard email", await current())).toContain("discarded");
+  const shortcut = await ask("Email my Bright Steps booking confirmation");
+  expect(shortcut).toContain("Bright Steps test appointment");
+  expect(shortcut).toContain("local test inbox");
+  expect(shortcut).toContain("Type “send email”");
+  expect(shortcut).not.toMatch(/Cal\.com|Coach|me@example\.org/);
+  expect(await ask("send email", await current())).toContain(
+    "Saved in the local test inbox",
+  );
+  expect(await ask("Read email 1")).toContain("Bright Steps test appointment");
 });

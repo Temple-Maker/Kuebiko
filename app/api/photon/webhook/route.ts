@@ -6,6 +6,7 @@ import { verifyStandardWebhook } from "@/lib/adapters/webhooks";
 import {
   recordPhotonInbound,
   sendPhoton,
+  targetsPrivateMedia,
   type PhotonEvent,
 } from "@/lib/adapters/photon";
 import { receiveMedia } from "@/lib/adapters/photon-media";
@@ -58,7 +59,9 @@ export async function POST(req: Request) {
   } else if (
     content?.type === "attachment" ||
     content?.type === "voice" ||
-    content?.type === "group"
+    content?.type === "group" ||
+    (content?.type === "text" &&
+      targetsPrivateMedia(payload.data?.object?.parentMessageId))
   ) {
     const result = await receiveMedia(payload, seen);
     await receipt;

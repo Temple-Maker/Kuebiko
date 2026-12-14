@@ -4,6 +4,10 @@ import { randomUUID } from "node:crypto";
 import { config } from "../config";
 export type Context = {
   by: string;
+  /** Set by the web route after checking the app cookie, never by a client. */
+  webReminderId?: string;
+  webMailId?: string;
+  webReviewId?: string;
   sentAt?: string;
   photonId?: string;
   parentMessageId?: string;
@@ -28,6 +32,7 @@ export type Progress = {
   events: number;
   at: number;
   question?: string;
+  review?: "fill" | "submit" | "book";
   callbackOffer?: import("./consent").CallbackOffer;
   phoneOffer?: { number: string; host: string };
   diagnosis?: import("./browser").WebPage["validation"];
@@ -66,6 +71,12 @@ export function webState() {
     detail,
     host,
     events,
+    ...(job.status.review && status === "needs_input"
+      ? {
+          review: job.status.review,
+          reviewId: job.meta.by === "web" ? job.status.question : undefined,
+        }
+      : {}),
     viewerUrl: active(job.status) ? viewerUrl : undefined,
   };
 }

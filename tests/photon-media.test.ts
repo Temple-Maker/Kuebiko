@@ -614,3 +614,104 @@ it.each([
   expect((await receiveMedia(event(audio)))?.text).toMatch(/Please text/);
   expect(JSON.stringify(read())).not.toContain("Spoken question");
 });
+
+function question(parentMessageId = "incoming", text = "When does the fair start?", id = "question") {
+  const payload = event(caption(text), id);
+  Object.assign(payload.data.object, {
+    parentMessageId, createdAt: new Date(Date.now()).toISOString(),
+  });
+  return payload;
+}
+
+function delivered(replyTo = "incoming", providerId = "provider") {
+  update(db => db.messages.push({
+    id: "reply-" + replyTo, providerId, mocked: false, direction: "out",
+    channel: "photon", privateKind: "media", text: "[Private attachment reply]",
+    replyTo, at: new Date().toISOString(),
+  }));
+}
+
+it.each(["incoming", "provider"])("uses only the selected evidence for a reply to %s", async parent => {
+  await receiveMedia(event());
+  delivered();
+  await receiveMedia(event(file("photo"), "different"));
+  const seen = vi.fn();
+  expect(await receiveMedia(question(parent), seen)).toEqual({
+    replyTo: "question", text: "A safe answer.",
+  });
+  expect(await receiveMedia(question(parent))).toBeUndefined();
+  expect(think).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/untrusted/i),
+    [{ role: "user", content: JSON.stringify({ question: "When does the fair start?", evidence: "Paper text" }) }],
+    [],
+  );
+  expect(seen).not.toHaveBeenCalled();
+  expect(network).toHaveBeenCalledTimes(4);
+  expect(read().messages.at(-1)).toMatchObject({ text: "[Private attachment]", privateKind: "media" });
+  expect(JSON.stringify(read())).not.toMatch(/fair|Paper text|Photo text|safe answer/);
+});
+
+it("limits follow-ups on a chain without extending the original ten minutes", async () => {
+  await receiveMedia(event());
+  vi.setSystemTime(now + 540_000);
+  await receiveMedia(question());
+  delivered("question", "second-provider");
+  expect((await receiveMedia(question("second-provider", "Where?", "q2")))?.text).toBe("A safe answer.");
+  await receiveMedia(question("incoming", "What day?", "q3"));
+  expect((await receiveMedia(question("incoming", "More?", "q4")))?.text).toContain("three");
+  vi.setSystemTime(now + 600_000);
+  expect((await receiveMedia(question("second-provider", "When?", "q5")))?.text).toContain("no longer");
+  expect(think).toHaveBeenCalledTimes(3);
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
+it.each(["send it", "Remind me tomorrow at 4", "approve", "Yes", "👍"])(
+  "keeps %s in the private discussion without authorizing an action", async request => {
+    await receiveMedia(event());
+    const result = await receiveMedia(question("incoming", request));
+    expect(result?.text).toContain("Nothing changed");
+    expect(think).not.toHaveBeenCalled();
+    expect(read().messages.at(-1)?.text).toBe("[Private attachment]");
+  },
+);
+
+it.each(["Done!", "I submitted it.", "I booked the appointment.", "I’ll remind you tomorrow."])(
+  "does not display a false receipt for a follow-up: %s", async text => {
+    await receiveMedia(event());
+    think.mockResolvedValueOnce({ text });
+    expect((await receiveMedia(question()))?.text).toContain("didn’t take any action");
+  },
+);
+
+it.each(["unknown", "local id", "ambiguous", "mismatched owner", "failed", "unpaired", "expired", "stale", "disabled"])(
+  "doesn't consult private evidence from a %s thread", async reason => {
+    await receiveMedia(event());
+    delivered();
+    const parent = reason === "unknown" ? "unknown" : reason === "local id" ? "reply-incoming" : "provider";
+    if (reason === "unpaired") update(db => { db.photonSpace!.personId = "other"; });
+    if (reason === "mismatched owner") update(db => { db.messages[0].photonOrigin!.spaceId = "foreign"; });
+    if (reason === "ambiguous") delivered("incoming", "provider");
+    if (reason === "failed") update(db => { db.messages.at(-1)!.failed = true; });
+    if (reason === "expired") vi.setSystemTime(now + 600_001);
+    if (reason === "disabled") vi.stubEnv("KUEBIKO_MEDIA", "0");
+    const payload = question(parent);
+    if (reason === "stale") vi.setSystemTime(now + 300_001);
+    expect((await receiveMedia(payload))?.text ?? "").not.toMatch(/Paper text|safe answer/);
+    expect(think).not.toHaveBeenCalled();
+    expect(JSON.stringify(read())).not.toMatch(/fair|Paper text/);
+  },
+);
+
+it("cannot reuse cached attachment evidence on a different ledger", async () => {
+  await receiveMedia(event());
+  const dir = config.dataDir;
+  const previous = read();
+  config.dataDir = path.join(dir, "other");
+  try {
+    update(db => Object.assign(db, previous));
+    expect((await receiveMedia(question()))?.text).toContain("no longer");
+    expect(think).not.toHaveBeenCalled();
+  } finally {
+    config.dataDir = dir;
+  }
+});

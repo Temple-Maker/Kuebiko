@@ -16,7 +16,7 @@ vi.mock(import("@/lib/autonomy/model"), async (original) => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
-  const { dataDir } = config;
+  const { dataDir, photon } = config;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuebiko-history-"));
   config.dataDir = tmp;
   vi.stubEnv("KUEBIKO_SITES", "{}");
@@ -35,10 +35,77 @@ beforeEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     config.dataDir = dataDir;
+    config.photon = photon;
     fs.rmSync(tmp, { recursive: true, force: true });
     expect(network).not.toHaveBeenCalled();
   };
 });
+
+const owner = { personId: "owner", spaceId: "conversation", senderId: "agent" };
+function setupChats() {
+  vi.stubEnv("APP_TOKEN", "protected");
+  vi.stubEnv("PHOTON_SENDER_ID", owner.senderId);
+  config.photon = {
+    mock: false, projectId: "project", spaceId: owner.spaceId,
+    apiKey: "test-only", webhookSecret: "test-only",
+  };
+  update(db => { db.photonSpace = owner; });
+}
+
+function phone(direction: "in" | "out", text: string) {
+  log(direction, text, "photon");
+  return update(({ messages }) => {
+    const row = messages.at(-1)!;
+    if (direction === "in") {
+      row.photonOrigin = { ...owner, projectId: config.photon.projectId, sentAt: row.at };
+    } else {
+      row.providerId = "sent-" + row.id;
+      row.replyTo = messages.at(-2)!.id;
+      row.mocked = false;
+    }
+    return { by: "photon", photonId: row.id, sentAt: row.at };
+  });
+}
+
+it.each(["web", "photon"])("answers an immediate %s follow-up using only the other chat’s public choices", async destination => {
+  setupChats();
+  const question = "Plan an outing for Sunday at noon.";
+  const options = "Zoo A or Zoo B?";
+  const followup = "How much is the second one?";
+  if (destination === "web") {
+    phone("in", question);
+    phone("out", options);
+    await plan(followup);
+  } else {
+    log("in", question);
+    log("out", options);
+    await converse(followup, phone("in", followup));
+  }
+  expect(vi.mocked(think).mock.calls[0][1]).toEqual([
+    { role: "assistant", content: options },
+    { role: "user", content: followup },
+  ]);
+});
+
+it.each(["approval", "unsent", "old", "private", "mismatch", "draft", "action", "unrelated", "forgotten"])(
+  "doesn't share options for %s context", async scenario => {
+    setupChats();
+    phone("in", "What are my options?");
+    phone("out", scenario === "draft" ? "Subject: Zoo A or Zoo B?\n\nHi Sam," : "Zoo A or Zoo B?");
+    update(({ messages }) => {
+      const row = messages.at(-1)!;
+      if (scenario === "approval") row.notification = { runId: "sample", purpose: "approval" };
+      if (scenario === "unsent") row.failed = true;
+      if (scenario === "private") row.privateKind = "media";
+      if (scenario === "mismatch") messages[0].photonOrigin!.personId = "stranger";
+    });
+    if (scenario === "old") vi.setSystemTime(Date.now() + 30 * 60_000);
+    if (scenario === "forgotten") log("in", "Forget my preferences");
+    const { input } = await plan(scenario === "action" ? "Buy the second one" :
+      scenario === "unrelated" ? "Tell me a joke." : "How much is the second one?");
+    expect(JSON.stringify(input)).not.toContain("Zoo");
+  },
+);
 
 function log(
   direction: Message["direction"],

@@ -9,15 +9,39 @@ import { publicPlace } from "./public-place";
 
 const publicOnly =
   "Public questions only. Leave out names, addresses, health details and secrets.";
-const dailyLimit = 5;
+function searchLimit() {
+  const setting = process.env.KUEBIKO_WEB_SEARCH_DAILY_LIMIT?.trim();
+  if (!setting) return 20;
+  // A typo in a spending control must never increase the allowance.
+  return /^\d{1,4}$/.test(setting) && Number(setting) <= 1000 ? Number(setting) : 0;
+}
+
+const searchDay = () => new Date().toLocaleDateString("en-CA", {
+  timeZone: "America/Los_Angeles",
+});
+const searchFolder = () => path.join(config.dataDir, "research");
+
+function searchStatus() {
+  const limit = searchLimit();
+  if (process.env.KUEBIKO_WEB_SEARCH !== "1" || !process.env.OPENAI_API_KEY?.trim() || !limit)
+    return "Web research is off.";
+  try {
+    const dir = searchFolder();
+    const day = searchDay();
+    const slots = new Set(fs.existsSync(dir) ? fs.readdirSync(dir) : []);
+    let left = limit;
+    for (let i = 1; i <= limit; i++) if (slots.has(day + "-" + i)) left--;
+    return `${left} of ${limit} web searches left until midnight Pacific. Weather and website searches share this limit. Each attempt counts, even if it fails.`;
+  } catch {
+    return "I couldn't check today's web search limit.";
+  }
+}
 
 // Exclusive creation reserves each attempt across processes, including failed
 // or interrupted calls. Only the Pacific date and slot number go to disk.
-function reserveSearch() {
-  const day = new Date().toLocaleDateString("en-CA", {
-    timeZone: "America/Los_Angeles",
-  });
-  const dir = path.join(config.dataDir, "research");
+function reserveSearch(dailyLimit: number) {
+  const day = searchDay();
+  const dir = searchFolder();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (let i = 1; i <= dailyLimit; i++) {
     try {
@@ -56,6 +80,8 @@ function normalizePrices(query: string) {
 
 const plainText = (text: string) =>
   text.normalize("NFKD").replace(/\p{M}/gu, "").replace(/ +/g, " ");
+const familyOuting =
+  /\bfamily(?:[- ]friendly)? (?=(?:events?|activities|outings?|festivals?|workshops?|concerts?|shows?)\b)/i;
 
 // Local guardrails for accidental disclosure, not a way to anonymize a record.
 function publicQuestion(query: string, discovery: boolean) {
@@ -64,6 +90,10 @@ function publicQuestion(query: string, discovery: boolean) {
   if (/(?:\d[ .()$-]*){7}/.test(plainText(query))) return;
   const input = discovery ? query : normalizePrices(query);
   const plain = plainText(input);
+  // Allow a public category like “family events”. Possessives, private
+  // topics, other uses of “family” and discovery are still screened.
+  const personal = /(?:['’]s|\b(?:our|my|your|his|her|their|private)) family\b/i.test(plain);
+  const privacyCheck = discovery || personal ? plain : plain.replace(familyOuting, "");
   if (
     /^[a-z0-9 ,.'’?!&()\-]+$/i.test(plain) &&
     /[a-z]{2}/i.test(plain) &&
@@ -71,7 +101,7 @@ function publicQuestion(query: string, discovery: boolean) {
     (discovery ||
       !/\b(health\w*|clinic\w*|doctor|hospital|appointment)\b/i.test(plain)) &&
     !sensitive.some((pattern) => pattern.test(plain)) &&
-    !privateTerms.some((pattern) => pattern.test(plain))
+    !privateTerms.some((pattern) => pattern.test(privacyCheck))
   )
     return input;
 }
@@ -197,14 +227,16 @@ type SearchResult =
     }
   | { status: "blocked" | "transient" | "unverified"; text: string };
 
-// Each attempt, including a retry chosen by the planner, needs its own slot.
-async function lookup(
-  query: string,
-  purpose: "research" | "discovery" | ResearchMode | {service:Service},
-): Promise<SearchResult> {
+type Purpose = "research" | "discovery" | ResearchMode | { service: Service };
+// Share identical requests only while they're running. A later check always
+// gets fresh evidence, including after a failure or a changed forecast.
+const pending = new Map<string, Promise<SearchResult>>();
+
+async function lookup(query: string, purpose: Purpose): Promise<SearchResult> {
   const discovery = purpose === "discovery";
   const key = process.env.OPENAI_API_KEY?.trim();
-  if (process.env.KUEBIKO_WEB_SEARCH !== "1" || !key)
+  const limit = searchLimit();
+  if (process.env.KUEBIKO_WEB_SEARCH !== "1" || !key || !limit)
     return { status: "blocked", text: "Web research is off. " + publicOnly };
   const directory = typeof purpose === "object";
   const place = directory ? publicPlace(query) : undefined;
@@ -217,11 +249,33 @@ async function lookup(
   if (!input || query.includes(key))
     return { status: "blocked", text: "I didn’t search. " + publicOnly };
 
+  const id = JSON.stringify([config.dataDir, purpose, input]);
+  const existing = pending.get(id);
+  if (existing) return existing;
+  const search = runSearch(input, purpose, key, limit, place);
+  pending.set(id, search);
   try {
-    if (!reserveSearch())
+    return await search;
+  } finally {
+    pending.delete(id);
+  }
+}
+
+// Each provider call, including a retry chosen by the planner, needs a slot.
+async function runSearch(
+  input: string,
+  purpose: Purpose,
+  key: string,
+  limit: number,
+  place?: string,
+): Promise<SearchResult> {
+  const directory = typeof purpose === "object";
+  const discovery = purpose === "discovery";
+  try {
+    if (!reserveSearch(limit))
       return {
         status: "blocked",
-        text: "Today’s five web searches are used up. Try again after midnight Pacific.",
+        text: `We’ve used today’s ${limit} web search ${limit === 1 ? "attempt" : "attempts"}, including any failed checks. Try again after midnight Pacific.`,
       };
   } catch {
     return { status: "blocked", text: unavailable };
@@ -346,10 +400,14 @@ export async function handleResearchText(
   plannerEnabled = false,
 ): Promise<string | undefined> {
   const input = text.trim();
-  if (plannerEnabled) return;
+  if (/^(?:how many (?:web )?searches (?:do (?:i|we|you) have left|are left|remain)(?: today)?|(?:web )?search (?:limit|status|budget|quota))[.?!]?$/i.test(input))
+    return searchStatus();
   const command = /^(?:research|search +the +web +for)\b/i.exec(input);
   if (!command) return;
   const tail = input.slice(command[0].length);
+  // A planner can split “family events” across category and filters. For
+  // explicit outing searches check the original phrase before any rewrite.
+  if (plannerEnabled && !familyOuting.test(tail)) return;
   if (!tail.startsWith(" "))
     return publicOnly + " What would you like me to look up?";
   if (/[\p{Cc}\p{Cf}]/u.test(tail)) return "I didn’t search. " + publicOnly;

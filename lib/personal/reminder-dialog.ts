@@ -1,4 +1,4 @@
-import { reminderOpening, reminderTime } from "./reminder-language";
+import { activityAndTime, reminderOpening, reminderTime, reminderWeekday } from "./reminder-language";
 
 // A question and its answer are derived from the same request. Only the
 // missing detail may come from the reply. The caller verifies both messages
@@ -9,9 +9,8 @@ type Question = {
   finish: (reply: string) => Plan | undefined;
 };
 
-const weekday = /(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)/
-  .source;
-const day = `(?:today|tomorrow|(?:on )?${weekday})`;
+const weekday = reminderWeekday;
+const day = `(?:today|tomorrow|(?:on )?(?:(?:next|this) )?${weekday})`;
 const hour = /(?:0?[1-9]|1[0-2])(?::[0-5]\d)?/.source;
 const clock = `(?:${hour} *[ap]\\.?m\\.?|noon|midnight|(?:00|1[3-9]|2[0-3]):[0-5]\\d)`;
 const absolute = new RegExp(`^(?:(${day}) )?(at )?(${clock})$`, "i");
@@ -201,14 +200,12 @@ function pending(raw: string): Question | undefined {
     };
   }
 
-  const after =
-    /^(to|about) (.+?)(?: ((?:at|today|tomorrow|on|every|each|daily|weekdays|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b.*))?$/i.exec(
-      body,
-    );
+  const after = /^(to|about) (.+?)(?: ((?:every|each|daily|weekdays)\b.*))?$/i.exec(body);
   const before = after ? null : /^(.+?) to (.+)$/i.exec(body);
   if (!after && !before) return;
-  const title = after ? after[2] : before![2];
-  const when = after ? (after[3] ?? "") : before![1];
+  const parts = after && !after[3] ? activityAndTime(after[2]) : undefined;
+  const title = parts?.title ?? (after ? after[2] : before![2]);
+  const when = parts?.start ?? (after ? after[3] : before![1]);
   if (!activity(title)) return;
   const about = (after?.[1].toLowerCase() ?? "to") + " " + title;
   return timingQuestion(title, about, when);
@@ -230,16 +227,19 @@ function timingQuestion(
     };
 
   const repeat = cadence.exec(when);
-  const date = new RegExp(`^${day}$`, "i").test(when);
+  const date = new RegExp(`^(${day})(?: (morning|afternoon|evening))?$`, "i").exec(when);
   if (repeat || date)
     return {
       question: `What time should I remind you ${about} ${when}?`,
       finish(reply) {
         const time = timeOnly.exec(reply)?.[1];
-        if (time)
-          return repeat
-            ? plan(title, reply, repeat[1], repeat[2])
-            : plan(title, `${when} at ${time}`);
+        if (!time) return;
+        if (repeat) return plan(title, reply, repeat[1], repeat[2]);
+        if (date?.[2]) {
+          const morning = date[2].toLowerCase() === "morning";
+          if (morning !== /a\.?m\.?$/i.test(time)) return;
+        }
+        return plan(title, `${date![1]} at ${time}`);
       },
     };
 

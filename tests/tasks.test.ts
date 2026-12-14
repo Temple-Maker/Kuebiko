@@ -889,7 +889,7 @@ async function acknowledgeWaterReminder() {
   config.photon.mock = false;
   const request = inbound(waterRequest);
   const text = await chat(waterRequest, request);
-  expect(text).toBe("I’ll remind you to water your plants every 2 minutes, starting at 12:02 PM PST.");
+  expect(text).toBe("I’ll remind you to water your plants every 2 minutes, starting on Sun, Dec 13 at 12:02 PM PST.");
   update((db) => {
     db.messages.push({
       id: "reply-" + randomUUID(),

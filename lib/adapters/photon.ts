@@ -1,7 +1,7 @@
 import { locationLogText } from "../personal/location";
 import { Photon } from "@photon-ai/api";
 import { config } from "../config";
-import { read, update, id, now, type Message } from "../store";
+import { read, update, id, now, type Message, type DB } from "../store";
 
 import { threadedTextBody } from "./photon-rich";
 import { phoneResearch } from "./research-reply";
@@ -128,6 +128,15 @@ export type PhotonEvent = {
   };
 };
 
+// A reply to a private attachment stays private even after expiry, a
+// restart or a rejected message. Never fall back to the ordinary planner.
+export function targetsPrivateMedia(parent?: string, db?: DB) {
+  return !!parent && (db ?? read()).messages.some(row =>
+    row.channel === "photon" && row.privateKind === "media" &&
+    (row.id === parent || row.providerId === parent)
+  );
+}
+
 // A single synthetic family is pinned to its direct conversation. Never learn a new
 // recipient from an arbitrary inbound event, even with a valid webhook signature.
 export function recordPhotonInbound(evt: PhotonEvent) {
@@ -155,7 +164,8 @@ export function recordPhotonInbound(evt: PhotonEvent) {
   const spaceId = msg.space.id;
   const senderId = msg.receivedBy.id;
   return update((db) => {
-    if (db.messages.some((m) => m.id === key)) return;
+    if (db.messages.some((m) => m.id === key) ||
+      targetsPrivateMedia(msg.parentMessageId, db)) return;
     const pinned = config.photon.spaceId || db.photonSpace?.spaceId;
     if (!pinned) {
       const code = process.env.PHOTON_PAIR_CODE;

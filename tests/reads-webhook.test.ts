@@ -6,7 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/photon/webhook/route";
 import { config } from "@/lib/config";
 import { read, update } from "@/lib/store";
-import { sendPhoton } from "@/lib/adapters/photon";
+import { recordPhotonInbound, sendPhoton } from "@/lib/adapters/photon";
 
 // Exercise the actual SDK and signed route. Only the reply is stubbed.
 vi.mock(import("@/lib/adapters/photon"), async (real) => ({
@@ -122,6 +122,37 @@ it("starts the read receipt before private attachment processing", async () => {
   );
   expect(read().messages[0].privateKind).toBe("media");
   expect(sendPhoton).toHaveBeenCalledTimes(1);
+});
+it.each(["original", "delivered"])("keeps a signed reply to %s private after the evidence has expired", async parentMessageId => {
+  vi.stubEnv("KUEBIKO_MEDIA", "1");
+  const at = new Date(Date.now() - 660_000).toISOString();
+  update(db => db.messages.push({
+    id: "original", at, channel: "photon", direction: "in", privateKind: "media",
+    text: "[Private attachment]", photonOrigin: { ...pin, projectId: "sample", sentAt: at },
+  }, {
+    id: "outgoing", at, channel: "photon", direction: "out", privateKind: "media",
+    providerId: "delivered", mocked: false, replyTo: "original", text: "[Private attachment reply]",
+  }));
+  const content = { type: "text", text: "Add task: private detail from the form" };
+  expect((await push(content, true, { parentMessageId })).status).toBe(200);
+  expect((await push(content, true, { parentMessageId })).status).toBe(200);
+  expect(network).not.toHaveBeenCalled();
+  expect(sendPhoton).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/no longer/), expect.any(String),
+    { replyTo: messageId, privateKind: "media" },
+  );
+  expect(recordPhotonInbound({
+    type: "message.received",
+    data: {
+      projectId: "sample", object: {
+        id: "second", platform: "imessage", content, parentMessageId,
+        sentBy: { id: pin.personId, kind: "human" }, receivedBy: { id: pin.senderId },
+        space: { id: pin.spaceId, kind: "direct" },
+      },
+    },
+  })).toBeUndefined();
+  expect(read().messages).toHaveLength(3);
+  expect(JSON.stringify(read())).not.toContain("private detail");
 });
 it("keeps a shared location out of the read receipt and history", async () => {
   await push({ type: "text", text: "My location: 37.7793, -122.4193" });

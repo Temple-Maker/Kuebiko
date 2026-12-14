@@ -156,6 +156,8 @@ function describe(s: Progress) {
     if (receipts.has(result)) return result;
     if (
       s.detail ===
+      "I filled the fields without submitting. The private session has closed. A new request will start a new session." ||
+      s.detail ===
       "I filled the fields in a private session without submitting. The session has closed. Ask me to submit if you want me to send the form."
     )
       return "I filled the form in a private session and closed it without submitting.";

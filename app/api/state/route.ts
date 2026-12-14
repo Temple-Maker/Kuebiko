@@ -5,6 +5,7 @@ import { scheduled } from "@/lib/care/dialog";
 import { activityReview } from "@/lib/agent/feedback";
 import { read } from "@/lib/store";
 import { config } from "@/lib/config";
+import { canScheduleFromWeb } from "@/lib/personal/tasks";
 import { spentTodayUsd } from "@/lib/trust/approvals";
 export const dynamic = "force-dynamic";
 export async function GET() {
@@ -12,6 +13,12 @@ export async function GET() {
   return Response.json(
     {
       webJob: webState(),
+      webReminders: canScheduleFromWeb(db),
+      webMedia:
+        !!process.env.APP_TOKEN?.trim() &&
+        !!process.env.OPENAI_API_KEY &&
+        process.env.KUEBIKO_MEDIA === "1" &&
+        process.env.FAMILY_OFFLINE !== "1",
       approvalId: db.approvals.find(
         (a) => a.status === "pending" && a.runId === db.runs.at(-1)?.id,
       )?.id,

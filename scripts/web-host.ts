@@ -41,13 +41,19 @@ let stopped = false,
   events = 0;
 const notes: Promise<void>[] = [];
 const running = "I’m working on the page.";
-function emit(status: Progress["status"], detail: string, question?: string) {
+function emit(
+  status: Progress["status"],
+  detail: string,
+  question?: string,
+  review?: Progress["review"],
+) {
   const value: Progress = {
     phoneOffer,
     callbackOffer,
     status,
     detail,
     question,
+    review,
     at: Date.now(),
     host,
     events,
@@ -58,7 +64,12 @@ function emit(status: Progress["status"], detail: string, question?: string) {
   save(dir, "status.json", value);
 }
 function check() {
-  if (job?.consent && browser) {
+  if (
+    job?.useContact &&
+    browser &&
+    io.contact &&
+    (job.consent || Object.values(io.contact).some(Boolean))
+  ) {
     const saved = get<Record<string, string>>(
       path.dirname(path.dirname(dir)),
       "preferences.json",
@@ -119,6 +130,17 @@ async function decide(input: unknown) {
   );
   return reply;
 }
+async function waitForAnswer(detail: string, review?: Progress["review"]) {
+  const question = randomUUID();
+  emit("needs_input", detail, question, review);
+  const answerFile = "answer-" + question;
+  await waitFor(() => fs.existsSync(path.join(dir, answerFile)), 4 * 60_000);
+  const answer = get<string>(dir, answerFile);
+  fs.unlinkSync(path.join(dir, answerFile));
+  if (!answer || typeof answer !== "string") throw Error("No answer");
+  emit("running", running);
+  return answer;
+}
 const io: OperatorIO = {
   check,
   decide,
@@ -156,16 +178,9 @@ const io: OperatorIO = {
     fs.writeFileSync(claimed, "", { mode: 0o600, flag: "wx" });
     check();
   },
-  async ask(detail) {
-    const question = randomUUID();
-    emit("needs_input", detail, question);
-    const answerFile = "answer-" + question;
-    await waitFor(() => fs.existsSync(path.join(dir, answerFile)), 4 * 60_000);
-    const answer = get<string>(dir, answerFile);
-    fs.unlinkSync(path.join(dir, answerFile));
-    if (!answer || typeof answer !== "string") throw Error("No answer");
-    emit("running", running);
-    return answer;
+  ask: waitForAnswer,
+  async review(detail, kind) {
+    return (await waitForAnswer(detail, kind)) === "approve-" + kind;
   },
   progress(action) {
     events++;

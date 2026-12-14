@@ -5,6 +5,8 @@ import { z } from "zod";
 import { testInbox } from "../adapters/primitive";
 import { active, current, get, type Context } from "../autonomy/state";
 import { config } from "../config";
+import { claimDirected, directedRequest } from "../mailbox/directed";
+import { reservationEmail, bookingSelection } from "../mailbox/booking";
 import { mailDecision } from "../mailbox/approval";
 import { mailbox } from "../mailbox/state";
 import { read, update, type DB, type Message } from "../store";
@@ -14,6 +16,8 @@ const ttl = 5 * 60_000;
 const subject = "A note from Florence";
 const noMatch =
   "I couldn’t match that reply to a current email draft. Nothing sent.";
+const restricted =
+  "Primitive blocked this send. Check the workspace’s allowed recipients and sending permissions. I won’t retry.";
 const uncertain =
   "Delivery is unconfirmed. Check sent mail before drafting again. I won’t retry.";
 const hash = (...parts: string[]) =>
@@ -22,6 +26,8 @@ const hash = (...parts: string[]) =>
 type Contact = { alias: string; address: string };
 type ExplicitEmail = {
   kind: "explicit";
+  mode?: "direct" | "reservation";
+  receiptId?: string;
   to: string;
   subject: string;
   body: string;
@@ -125,8 +131,9 @@ type Submission = {
   subject: string;
   body: string;
   id: string;
+  key?: string;
 };
-async function submit({ from, to, subject, body, id }: Submission) {
+async function submit({ from, to, subject, body, id, key }: Submission) {
   try {
     const response = await fetch("https://api.primitive.dev/v1/send-mail", {
       method: "POST",
@@ -135,7 +142,7 @@ async function submit({ from, to, subject, body, id }: Submission) {
       headers: {
         Authorization: "Bearer " + config.primitive.apiKey,
         "Content-Type": "application/json",
-        "Idempotency-Key": "kuebiko-contact-" + id,
+        "Idempotency-Key": key ?? "kuebiko-contact-" + id,
       },
       body: JSON.stringify({
         from,
@@ -146,18 +153,24 @@ async function submit({ from, to, subject, body, id }: Submission) {
         wait_timeout_ms: 4000,
       }),
     });
-    if (response.status === 403)
-      return "Primitive declined this send. Check the workspace’s sending permissions.";
-    if (!response.ok) return uncertain;
+    if (response.status === 403) return restricted;
     const result = await response.json();
     const data = result?.data;
-    if (result?.success !== true || !data?.id || data.idempotent_replay)
-      return uncertain;
-    const status = data.delivery_status ?? data.status;
+    const status = data?.delivery_status ?? data?.status;
     if (
-      data.rejected?.length ||
-      ["failed", "bounced", "gate_denied", "agent_failed"].includes(status)
+      status === "gate_denied" ||
+      data?.rejected?.length ||
+      /recipient|not_allowed|restricted/i.test(result?.error?.code ?? "")
     )
+      return restricted;
+    if (
+      !response.ok ||
+      result?.success !== true ||
+      !data?.id ||
+      data.idempotent_replay
+    )
+      return uncertain;
+    if (["failed", "bounced", "agent_failed"].includes(status))
       return "Primitive reported that the email failed. I won’t retry.";
     if (status === "delivered")
       return "Primitive confirmed delivery of your email.";
@@ -309,7 +322,8 @@ function proposal(
       title: mail.subject,
       shown,
       fingerprint: hash(
-        "explicit",
+        mail.mode ?? "explicit",
+        ...(mail.receiptId ? [mail.receiptId] : []),
         phone,
         from,
         mail.to,
@@ -441,7 +455,7 @@ function currentDraft(db: DB, state: State, now: number) {
       !directEnabled() ||
       !z.email().max(254).safeParse(draft.to).success ||
       draft.to.toLowerCase() === from ||
-      !plainEmail(draft)
+      !validContent(draft)
     )
       return;
     details = proposal(phone, from, draft);
@@ -549,7 +563,11 @@ function acceptedParent(
     return;
   if (draft.kind === "explicit") {
     if (
-      !addressedTo(source.text, draft.to) ||
+      !matchesRequest(source.text, draft, {
+        by: "photon",
+        sentAt: source.photonOrigin?.sentAt,
+        photonId: source.id,
+      }) ||
       Date.now() - Date.parse(source.photonOrigin!.sentAt) >= ttl
     )
       return;
@@ -698,10 +716,20 @@ function prepare(
     }
     // Persist the claim and erase the draft before releasing the writer.
     // Never re-enter submission, including after timeout or restart.
+    let key;
+    if (draft.kind === "explicit" && draft.mode === "direct") {
+      const source = db.messages.find((row) => row.id === parent.replyTo);
+      if (!source) return noMatch;
+      key = claimDirected(source.id, source.text, to, draft.body, true);
+      if (!key) {
+        delete state.draft;
+        return "I already saw this email request. I won’t send it twice.";
+      }
+    }
     record.submitted = messageKey(from, to, title, draft.body);
     record.at = now;
     delete state.draft;
-    return { from, to, subject: title, body: draft.body, id: draft.id };
+    return { from, to, subject: title, body: draft.body, id: draft.id, key };
   }
   if (reply || cancel || confirm) return noMatch;
   const request = draftRequest(text);
@@ -761,6 +789,37 @@ function stage(
   return shown;
 }
 
+// A receipt email must match a current verified appointment, including its
+// destination. Its text is a fixed template, never supplied by a planner.
+function validContent(mail: ExplicitEmail) {
+  if (mail.mode === "reservation") {
+    const receipt = mail.receiptId && reservationEmail(mail.receiptId);
+    return (
+      !!receipt &&
+      receipt.to === mail.to &&
+      receipt.subject === mail.subject &&
+      receipt.body === mail.body
+    );
+  }
+  return (
+    (mail.mode === undefined || mail.mode === "direct") &&
+    !mail.receiptId &&
+    plainEmail(mail)
+  );
+}
+
+function matchesRequest(text: string, mail: ExplicitEmail, ctx: Context) {
+  if (mail.mode === "reservation") {
+    const choice = bookingSelection(text, "email", ctx);
+    return choice?.kind === "cal" && choice.booking.id === mail.receiptId;
+  }
+  if (mail.mode === "direct")
+    return (
+      mail.subject === subject && directedRequest(text, mail.to, mail.body)
+    );
+  return addressedTo(text, mail.to);
+}
+
 /** Only stages a caller-bound chat draft. Sending requires a separate signed reply or like. */
 export function prepareDraftEmail(
   text: string,
@@ -768,7 +827,9 @@ export function prepareDraftEmail(
   to: string,
   subject: string,
   body: string,
-): string | undefined {
+  mode?: ExplicitEmail["mode"],
+  receiptId?: string,
+): string {
   if (ctx.by !== "photon")
     return "I need your paired phone to review this email.";
   if (!directEnabled()) return "Direct email is off. Nothing sent.";
@@ -789,11 +850,23 @@ export function prepareDraftEmail(
         if (sender?.mode !== "primitive")
           return "I need a configured email sender before I can send this.";
         const from = sender.address;
-        if (!addressedTo(text, to) || to.toLowerCase() === from)
+        const mail: ExplicitEmail = {
+          kind: "explicit",
+          to,
+          subject,
+          body,
+          mode,
+          receiptId,
+        };
+        if (!matchesRequest(text, mail, ctx) || to.toLowerCase() === from)
           return "Which single email address should I use? Nothing sent.";
-        const mail: ExplicitEmail = { kind: "explicit", to, subject, body };
-        if (!plainEmail(mail))
+        if (!validContent(mail))
           return "I can only send a simple, plain-text email without links, attachments, payment details or secrets. Nothing sent.";
+        if (
+          mode === "direct" &&
+          !claimDirected(input.id, text, to, body, false)
+        )
+          return "I already saw this email request. I won’t send it twice.";
         if (currentDraft(db, state, now))
           return "There’s already an email draft waiting. I haven’t replaced it.";
         return stage(db, state, input, now, mail, proposal(phone, from, mail));

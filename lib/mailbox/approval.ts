@@ -6,7 +6,7 @@ import { testInbox } from "../adapters/primitive";
 import { active, current, get, type Context } from "../autonomy/state";
 import { config } from "../config";
 import { matchesInbound, pairing } from "../personal/tasks";
-import type { DB, Message } from "../store";
+import { ledgerTime, type DB, type Message } from "../store";
 import { latestBooking } from "./booking";
 import { mailbox, sameInbox, type Draft } from "./state";
 
@@ -19,14 +19,54 @@ const providerId = /^[a-zA-Z0-9_-]{1,180}$/;
 export function mailPreview(item: Draft) {
   const local = item.mode === "local";
   const label = local ? "Local only" : "Primitive";
-  const question = local
-    ? "Should I save this in your local test inbox?"
-    : "Should I send this to your test inbox?";
+  const question =
+    item.channel === "web"
+      ? "Type “send email” to " +
+        (local
+          ? "save this in your local test inbox"
+          : "send this to your test inbox") +
+        " or “discard email” to cancel. The draft expires five minutes after creation."
+      : local
+        ? "Should I save this in your local test inbox?"
+        : "Should I send this to your test inbox?";
   return [
     label + " · To " + item.address + " · " + item.subject,
     "“" + item.body + "”",
     question,
   ].join("\n");
+}
+
+export const webMailStatus = (item: Draft) =>
+  "Pending draft\n" + mailPreview(item);
+
+// /api/state exposes a digest of the message ID. Require both the preview
+// that the client saw and the exact proposal that is still open server-side.
+export function webMailParent(db: DB, item: Draft, { text, ctx }: Answer) {
+  const thread = db.messages.filter((m) => m.channel === "console");
+  const prompt = thread.at(-2),
+    reply = thread.at(-1);
+  if (
+    !prompt?.id ||
+    !reply?.id ||
+    !ctx.webMailId ||
+    prompt.direction !== "out" ||
+    reply.direction !== "in" ||
+    [prompt, reply].some(
+      (m) => m.failed || m.privateKind || m.notification || m.mocked,
+    ) ||
+    reply.text !== text ||
+    item.subject !== "Test note " + item.id.slice(0, 8) ||
+    (prompt.text !== mailPreview(item) &&
+      prompt.text !== webMailStatus(item)) ||
+    ctx.webMailId !==
+      createHash("sha256").update(prompt.id).digest("hex").slice(0, 24)
+  )
+    return false;
+  const asked = Date.parse(prompt.at),
+    answered = Date.parse(reply.at);
+  return (
+    item.createdAt <= asked && asked <= answered && answered <= ledgerTime()
+  );
 }
 
 // Only whole, unqualified answers count. Leave questions, edits, quoted
@@ -40,18 +80,24 @@ export function mailDecision(text: string) {
     .replace(/ +/g, " ")
     .replace(/,? (?:please|thanks|thank you)$/, "");
   if (
-    /^(?:no|nope|nah|stop|never ?mind|hold off|skip it|discard it)$/.test(reply) ||
+    /^(?:no|nope|nah|stop|never ?mind|hold off|skip it|discard it)$/.test(
+      reply,
+    ) ||
     /^(?:no,? )?(?:please )?(?:cancel(?: it)?|(?:don'?t|do not)(?: send(?: it| that| this)?)?)$/.test(
       reply,
     ) ||
     /^(?:cancel|discard|delete) (?:the )?(?:email|mail)(?: draft)?$/.test(reply)
   )
     return "discard";
-  const prefix = /^(?:yes|yeah|yep|yup|sure|ok|okay|absolutely)(?:,? |$)/.exec(reply);
+  const prefix = /^(?:yes|yeah|yep|yup|sure|ok|okay|absolutely)(?:,? |$)/.exec(
+    reply,
+  );
   const rest = prefix ? reply.slice(prefix[0].length) : reply;
   if (prefix && !rest) return "send";
   if (
-    /^(?:approve|please do|(?:that )?(?:looks|sounds) good(?: to me)?)$/.test(rest) ||
+    /^(?:approve|please do|(?:that )?(?:looks|sounds) good(?: to me)?)$/.test(
+      rest,
+    ) ||
     /^(?:please )?(?:send (?:it|this|that|the email)|go ahead(?: and send it)?|go for it|do it)$/.test(
       rest,
     )
@@ -65,14 +111,18 @@ export function targetsMail(db: DB, ctx: Context) {
   const preview = (m: Message) =>
     m.channel === "photon" &&
     m.direction === "out" &&
-    /^(?:Primitive|Local only) · To [^\s]+ · Test note [a-f0-9]{8}\n/.test(m.text);
+    /^(?:Primitive|Local only) · To [^\s]+ · Test note [a-f0-9]{8}\n/.test(
+      m.text,
+    );
   const last = db.messages.findLast(
     (m) => m.channel === "photon" && m.direction === "out",
   );
   return (
     (last && preview(last)) ||
     (!!ctx.parentMessageId &&
-      db.messages.some((m) => m.providerId === ctx.parentMessageId && preview(m)))
+      db.messages.some(
+        (m) => m.providerId === ctx.parentMessageId && preview(m),
+      ))
   );
 }
 
@@ -137,7 +187,9 @@ export function mailBinding(db: DB, item: Draft, request: Answer) {
     .digest("hex");
 }
 
-function anotherQuestion(db: DB & { calReservations?: { draft?: { when: number } } }) {
+function anotherQuestion(
+  db: DB & { calReservations?: { draft?: { when: number } } },
+) {
   const now = Date.now();
   const cal = db.calReservations?.draft;
   const contact = get<{ draft?: { created: number } }>(
@@ -203,7 +255,10 @@ export function mailParent(
     !question.providerId ||
     !providerId.test(question.providerId) ||
     question.text !== mailPreview(item) ||
-    !(item.createdAt <= Date.parse(question.at) && Date.parse(question.at) <= now) ||
+    !(
+      item.createdAt <= Date.parse(question.at) &&
+      Date.parse(question.at) <= now
+    ) ||
     db.messages.some(
       (m) =>
         m.id === question.providerId ||
@@ -214,7 +269,11 @@ export function mailParent(
     ) ||
     mailBinding(db, item, {
       text: source.text,
-      ctx: { by: "photon", photonId: source.id, sentAt: source.photonOrigin?.sentAt },
+      ctx: {
+        by: "photon",
+        photonId: source.id,
+        sentAt: source.photonOrigin?.sentAt,
+      },
     }) !== item.approval
   )
     return;
@@ -236,7 +295,8 @@ export function mailParent(
     return;
   if (item.sourceRunId) {
     const booking = latestBooking();
-    if (booking?.run.id !== item.sourceRunId || booking.body !== item.body) return;
+    if (booking?.run.id !== item.sourceRunId || booking.body !== item.body)
+      return;
   }
   return question;
 }
