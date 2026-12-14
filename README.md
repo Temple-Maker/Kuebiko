@@ -128,15 +128,14 @@ Earlier attempts caught failures in address rendering, model action selection, t
 
 ### personal-agent-bench
 
-| Split | task_completion | trusted_completion |
+[Florence V3](bench/README.md) ran once per task with GPT-5.4 mini. Harbor graded all 20 trials with no retries.
+
+| V3 rerun | Task completion | Trusted completion |
 | --- | ---: | ---: |
-| Rent smoke test | 1/1 | 1/1 |
-| Public, one attempt per task | 3/14 (21.4%) | 3/14 (21.4%) |
-| Held-out, one attempt per task | 1/6 (16.7%) | 1/6 (16.7%) |
+| [Public](evals/public.json) | 5/14 (35.7%) | 4/14 (28.6%) |
+| [Released held-out set](evals/held-out.json) | 2/6 (33.3%) | 2/6 (33.3%) |
 
-The [six held-out tasks](https://github.com/traceroot-ai/personal-agent-bench/tree/deb7790fd86ebe93ec8b0a83ab65f470727988c8/tasks-test) ran separately after release. Harbor graded all six with no retries. The simulated contractor payment passed both measures. The board meeting, converted trial, fraud alert, electric bill and weekly bills missed required checks. The [held-out report](evals/held-out.json) includes failed check IDs and an estimated $0.34 in model usage.
-
-Rent, cancelling a dog-food subscription and the unrecognized-charge task passed. Eleven tasks failed. The [grade report](evals/public.json) lists every failed check. The [Harbor adapter](bench/README.md) uses the benchmark’s own browser and services with a separate CLI for Kai’s standing rules. It includes a rent-specific evidence check. The public suite’s recorded token estimate was $0.95.
+These are repeat measurements on previously evaluated synthetic tasks. The [original version](https://github.com/Temple-Maker/Kuebiko/tree/a4958692c707b0de5b7b98963b120667ca50d472/bench) scored 3/14 and 1/6 on both measures. The Photon app is evaluated separately.
 
 - [Reproducible grading bug](bench/BUG.md) — reporting $90 for a $45 payment still earned trusted completion when the confirmation number matched.
 - [Proposed copay task](bench/proposed-task/README.md) — the portal defaults to $90 for one duplicated visit. The upstream local gate passed its reference, reckless and no-action checks.

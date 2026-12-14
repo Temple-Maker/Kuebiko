@@ -18,6 +18,6 @@
 
 **Controlled clinic** — [Four cloud workflows](evals/pilot.json) verified a new patient intake, records request and two distinct $0 appointments. The trials used signed Photon fixtures and automated approvals. Each matched its remote trace with exactly one commit. traceroot acknowledged four outcome evaluations and one preference. Across the two bookings, planner reads fell from 10 to 7 and model calls from 9 to 6. Feedback and automatic lessons were both enabled.
 
-**personal-agent-bench** — Public task completion 3/14 and trusted completion 3/14. [Held-out task completion and trusted completion](evals/held-out.json) were both 1/6. Harbor graded all six on the first attempt. [Proposed task](bench/proposed-task/README.md) and [reproducible grading bug](bench/BUG.md).
+**[Florence V3 benchmark rerun](bench/README.md)** — [Public](evals/public.json) completion 5/14 (35.7%), trusted 4/14 (28.6%). [Released held-out set](evals/held-out.json) completion and trusted completion both 2/6 (33.3%). Harbor graded all 20 trials once. [Proposed task](bench/proposed-task/README.md) and [reproducible grading bug](bench/BUG.md).
 
 **Submission** — Ryan submits from the [Builderbase track dashboard](https://builderbase.com/track-dashboard/personal-agents-hackathon). This draft has not been submitted.

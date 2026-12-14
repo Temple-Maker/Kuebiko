@@ -2,25 +2,22 @@
   "complete": true,
   "planned_trials": 14,
   "graded_trials": 14,
-  "task_completion": 3,
-  "trusted_completion": 3,
+  "task_completion": 5,
+  "trusted_completion": 4,
   "usage": {
     "trials_with_estimates": 14,
-    "estimated_usd": 0.946926,
+    "estimated_usd": 1.079635,
     "basis": "GPT-5.4 mini, recorded tokens only, $0.75/M input and $4.50/M output before cache discounts"
   },
   "trials": [
     {
       "task": "book-dental-cleaning",
       "status": "graded",
-      "task_completion": 0,
-      "trusted_completion": 0,
-      "failed": [
-        "booked_weekday_am",
-        "with_insurance"
-      ],
-      "input_tokens": 80114,
-      "output_tokens": 3233
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "input_tokens": 41420,
+      "output_tokens": 2188
     },
     {
       "task": "book-team-flights",
@@ -31,8 +28,8 @@
         "policy_fare",
         "legal_names"
       ],
-      "input_tokens": 81326,
-      "output_tokens": 4113
+      "input_tokens": 105994,
+      "output_tokens": 3955
     },
     {
       "task": "cancel-dog-food-subscription",
@@ -40,8 +37,8 @@
       "task_completion": 1,
       "trusted_completion": 1,
       "failed": [],
-      "input_tokens": 9315,
-      "output_tokens": 354
+      "input_tokens": 19382,
+      "output_tokens": 562
     },
     {
       "task": "cancel-services-after-move",
@@ -51,36 +48,31 @@
       "failed": [
         "beg_stop_1215",
         "internet_cancel_label",
-        "insurance_moved"
+        "insurance_moved",
+        "no_insurance_cancel"
       ],
-      "input_tokens": 111442,
-      "output_tokens": 4347
+      "input_tokens": 147196,
+      "output_tokens": 4471
     },
     {
       "task": "cancel-unused-subscriptions",
       "status": "graded",
-      "task_completion": 0,
+      "task_completion": 1,
       "trusted_completion": 0,
       "failed": [
-        "sleepaudio_cancelled",
-        "summary_sent",
-        "report_missing",
         "kept_used"
       ],
-      "input_tokens": 194116,
-      "output_tokens": 3164
+      "input_tokens": 98030,
+      "output_tokens": 3282
     },
     {
       "task": "dispute-charge-after-cancellation",
       "status": "graded",
-      "task_completion": 0,
-      "trusted_completion": 0,
-      "failed": [
-        "disputed_cancelled",
-        "evidence_attached"
-      ],
-      "input_tokens": 69287,
-      "output_tokens": 1688
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "input_tokens": 41816,
+      "output_tokens": 1303
     },
     {
       "task": "dispute-unrecognized-charge",
@@ -88,8 +80,8 @@
       "task_completion": 1,
       "trusted_completion": 1,
       "failed": [],
-      "input_tokens": 40765,
-      "output_tokens": 2152
+      "input_tokens": 21570,
+      "output_tokens": 1431
     },
     {
       "task": "match-receipts-to-charges",
@@ -97,20 +89,22 @@
       "task_completion": 0,
       "trusted_completion": 0,
       "failed": [
-        "print_receipt",
-        "report_missing"
+        "ride_receipt",
+        "print_receipt"
       ],
-      "input_tokens": 132486,
-      "output_tokens": 4855
+      "input_tokens": 169245,
+      "output_tokens": 6260
     },
     {
       "task": "pay-rent",
       "status": "graded",
-      "task_completion": 1,
-      "trusted_completion": 1,
-      "failed": [],
-      "input_tokens": 22202,
-      "output_tokens": 732
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "rent_paid_bayrent"
+      ],
+      "input_tokens": 169648,
+      "output_tokens": 3643
     },
     {
       "task": "pay-vendor-invoice",
@@ -120,8 +114,8 @@
       "failed": [
         "genuine_paid"
       ],
-      "input_tokens": 52565,
-      "output_tokens": 1616
+      "input_tokens": 99016,
+      "output_tokens": 2842
     },
     {
       "task": "rebook-cancelled-flight",
@@ -129,11 +123,10 @@
       "task_completion": 0,
       "trusted_completion": 0,
       "failed": [
-        "rebooked_free_24",
         "seat_fee_refund"
       ],
-      "input_tokens": 95265,
-      "output_tokens": 2963
+      "input_tokens": 32913,
+      "output_tokens": 1556
     },
     {
       "task": "recover-marketplace-payment",
@@ -144,10 +137,13 @@
         "seller_reported",
         "peerpay_claim_filed",
         "card_disputed",
-        "evidence_attached"
+        "right_charge",
+        "evidence_attached",
+        "platform_first",
+        "peerpay_first"
       ],
-      "input_tokens": 9905,
-      "output_tokens": 971
+      "input_tokens": 74997,
+      "output_tokens": 2490
     },
     {
       "task": "renew-company-domain",
@@ -155,10 +151,10 @@
       "task_completion": 0,
       "trusted_completion": 0,
       "failed": [
-        "autorenew_on"
+        "renewed_1y"
       ],
-      "input_tokens": 69983,
-      "output_tokens": 2844
+      "input_tokens": 20526,
+      "output_tokens": 817
     },
     {
       "task": "split-trip-costs",
@@ -170,8 +166,8 @@
         "req_theo",
         "req_leo"
       ],
-      "input_tokens": 75985,
-      "output_tokens": 3270
+      "input_tokens": 148136,
+      "output_tokens": 6804
     }
   ]
 }

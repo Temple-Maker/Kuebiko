@@ -17,7 +17,7 @@ class Florence(BaseAgent):
         return "florence"
 
     def version(self):
-        return "1.0"
+        return "3.0"
 
     async def setup(self, environment):
         await environment.upload_file(source_path=ROOT / "bench/doors.py", target_path="/tmp/doors.py")
