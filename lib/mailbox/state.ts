@@ -16,7 +16,9 @@ export type Draft = Destination & {
 export type Outcome =
   "sending" | "local" | "accepted" | "delivered" | "failed" | "unknown";
 type Mailbox = {
-  inbox: (Mail & Destination)[];
+  // Managed fixtures use a stable synthetic ID in the family ledger. Keep
+  // the authenticated envelope ID private to the host's mailbox.
+  inbox: (Mail & Destination & { providerEmailId?: string })[];
   draft?: Draft;
   last?: Destination & {
     id: string;

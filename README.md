@@ -153,7 +153,9 @@ npm run build
 npm start
 ```
 
-Open [localhost:3000](http://localhost:3000) and use the texts above. Without keys the browser runs locally with a label-based planner, saved steps and mock messaging. To enable both traps, set `PORTAL_TRAP=both` before starting. For a hosted planner add `OPENAI_API_KEY`, `LLM_MODEL=gpt-5.4-mini` and `CHROME_MODEL=1`. The seed is idempotent. A fresh data directory is needed to rerun extraction on previously handled messages.
+Open [localhost:3000](http://localhost:3000) and use the texts above. Without keys the browser runs locally with a label-based planner, saved steps and mock messaging. To enable both traps, set `PORTAL_TRAP=both` before starting. For a hosted planner add `OPENAI_API_KEY` and `CHROME_MODEL=1`. The seed is idempotent. A fresh data directory is needed to rerun extraction on previously handled messages.
+
+The OpenAI runtime defaults to `gpt-6.3-astra`. Check both `LLM_MODEL` for the family record and clinic agent and `KUEBIKO_PLANNER_MODEL` for chat, personal tools, documents and public research. An existing environment setting overrides the default. To use the lower-cost model, set both to `gpt-5.4-mini`. The published benchmarks retain their original model and results. See [personal tools](PERSONAL.md) for the separate iMessage demo account and editable intake example.
 
 ### Connect the hackathon services
 

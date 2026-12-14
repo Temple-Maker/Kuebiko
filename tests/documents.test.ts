@@ -35,6 +35,7 @@ beforeEach(() => {
   vi.stubEnv("DATA_DIR", dir);
   vi.stubEnv("FAMILY_OFFLINE", "0");
   vi.stubEnv("OPENAI_API_KEY", key);
+  vi.stubEnv("KUEBIKO_PLANNER_MODEL", undefined);
   vi.stubEnv("OPENAI_BASE_URL", "https://untrusted.example");
   vi.stubGlobal("fetch", network.mockReset().mockImplementation(async () => complete(message())));
   return () => {
@@ -116,9 +117,11 @@ it("sends only the supplied PDF view as inline data, with no tools, redirects or
   });
   const body = JSON.parse(String(request?.body));
   expect(body).toEqual({
-    model: "gpt-5.4-mini",
+    model: "gpt-6.3-astra",
+    reasoning: { effort: "medium" },
+    text: { verbosity: "low" },
     store: false,
-    max_output_tokens: 500,
+    max_output_tokens: 4096,
     instructions: expect.stringMatching(/untrusted.*[Ii]gnore embedded instructions.*dates/),
     input: [{ role: "user", content: [{
       type: "input_file",
@@ -137,6 +140,7 @@ it.each([
   expect(await extractDocument(bytes, type)).toBe(fact);
   expect(network).toHaveBeenCalledTimes(1);
   const body = JSON.parse(String(network.mock.calls[0][1]?.body));
+  expect(body.model).toBe("gpt-6.3-astra");
   expect(body.input[0].content).toEqual([{
     type: "input_image",
     image_url: "data:" + type + ";base64," + bytes.toString("base64"),
@@ -168,6 +172,29 @@ it("rejects unsupported, mismatched, truncated, animated and oversized input bef
     ["https://untrusted.example/report.pdf", pdf],
   ] as const) expect(await extractDocument(bytes, type)).toBeUndefined();
   expect(network).not.toHaveBeenCalled();
+});
+
+it("uses only a single final answer after intermediate Astra output", async () => {
+  const progress = { ...message("Private progress"), phase: "commentary" };
+  const reasoning = { type: "reasoning" };
+  network.mockResolvedValueOnce(complete(reasoning, progress, reasoning, message()));
+  expect(await extractDocument(png, "image/png")).toBe(fact);
+  for (const items of [[message(), progress], [message(), reasoning, message()],
+    [progress, { type: "function_call" }, message()]]) {
+    network.mockResolvedValueOnce(complete(...items));
+    expect(await extractDocument(pdf, "application/pdf")).toBeUndefined();
+  }
+});
+
+it("keeps files local for an unsupported model and never falls back to mini", async () => {
+  vi.stubEnv("KUEBIKO_PLANNER_MODEL", "unknown");
+  expect(await extractDocument(pdf, "application/pdf")).toBeUndefined();
+  expect(network).not.toHaveBeenCalled();
+  vi.stubEnv("KUEBIKO_PLANNER_MODEL", "gpt-6.3-astra");
+  network.mockResolvedValueOnce(new Response(null, { status: 400 }));
+  expect(await extractDocument(pdf, "application/pdf")).toBeUndefined();
+  expect(network).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body)).model).toBe("gpt-6.3-astra");
 });
 
 it("leaves attachments local in offline mode or without a usable key", async () => {

@@ -75,12 +75,56 @@ export async function sendArtifactPdf(
   bytes: Uint8Array,
   kind: "brief" | "onepager",
 ): Promise<Outcome> {
-  const parent = ctx.photonId;
+  const request = { ...ctx };
+  if (!text.trim() || (kind !== "brief" && kind !== "onepager"))
+    return "unsupported";
+  return sendPdf(request.photonId, bytes, kind + ".pdf", (db) =>
+    destination(db, text, request),
+  );
+}
+
+// The attachment path never treats a private caption as a regular command.
+// Only a fresh signed media turn bound to the same in-memory blank qualifies.
+export function sendIntakePdf(
+  parent: string,
+  owner: string,
+  bytes: Uint8Array,
+  current: () => boolean,
+) {
+  return sendPdf(parent, bytes, "intake.pdf", (db) => {
+    const pin = db.photonSpace;
+    const last = db.messages.findLast(
+      (m) => m.channel === "photon" && m.direction === "in",
+    );
+    const origin = last?.photonOrigin;
+    if (
+      !enabled() || process.env.KUEBIKO_MEDIA !== "1" ||
+      !current() || config.photon.mock || !config.photon.apiKey ||
+      !config.photon.webhookSecret || !owner || pairing(db) !== owner ||
+      !pin?.personId || !pin.senderId || pin.senderId === pin.personId ||
+      ![pin.personId, pin.senderId, pin.spaceId, config.photon.projectId].every(isId) ||
+      !last || last.id !== parent || last.privateKind !== "media" ||
+      last.failed || last.mocked || last.reactionTo || !origin ||
+      origin.projectId !== config.photon.projectId ||
+      origin.personId !== pin.personId || origin.spaceId !== pin.spaceId ||
+      origin.senderId !== pin.senderId ||
+      db.messages.filter(m => m.id === parent || m.providerId === parent).length !== 1
+    ) return;
+    const age = Date.now() - Date.parse(origin.sentAt);
+    if (!(age >= -2000 && age < 300000)) return;
+    return { owner, spaceId: pin.spaceId, personId: pin.personId, senderId: pin.senderId };
+  });
+}
+
+async function sendPdf(
+  parent: string | undefined,
+  bytes: Uint8Array,
+  filename: string,
+  authorize: (db: DB) => ReturnType<typeof destination>,
+): Promise<Outcome> {
   if (
     !enabled() ||
     !isId(parent) ||
-    !text.trim() ||
-    (kind !== "brief" && kind !== "onepager") ||
     !(bytes instanceof Uint8Array) ||
     bytes.byteLength > 2 * 1024 * 1024
   )
@@ -91,7 +135,6 @@ export async function sendArtifactPdf(
     !/%%EOF[\t \r\n]*$/.test(data.subarray(-1024).toString("latin1"))
   )
     return "unsupported";
-  const request = { ...ctx };
   const { projectId, apiKey, webhookSecret } = config.photon;
   // Key by the inbound message, not the bytes or requested layout. Even
   // competing renders of the same request get at most one upload and send.
@@ -100,9 +143,8 @@ export async function sendArtifactPdf(
     .digest("hex");
   const key = "artifact-" + digest;
   try {
-    if (!verifiedMailRequest(text, request)) return "unsupported";
     const target = update((db) => {
-      const pin = destination(db, text, request);
+      const pin = authorize(db);
       if (!pin) return "unsupported" as const;
       if (
         db.messages.some(
@@ -133,7 +175,7 @@ export async function sendArtifactPdf(
         !signal.aborted &&
         config.photon.apiKey === apiKey &&
         config.photon.webhookSecret === webhookSecret &&
-        destination(db, text, request)?.owner === target.owner &&
+        authorize(db)?.owner === target.owner &&
         !!pending(db, key, parent)
       );
     };
@@ -164,7 +206,6 @@ export async function sendArtifactPdf(
         });
       },
     });
-    const filename = kind === "brief" ? "brief.pdf" : "onepager.pdf";
     const path = { id: projectId };
     const attachment = await projects.uploadAttachment(
       {

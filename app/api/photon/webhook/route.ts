@@ -1,3 +1,4 @@
+import { forwardTester } from "@/lib/adapters/tester-route";
 import { consumeRehearsal } from "@/lib/adapters/field-rehearsal";
 import { handleReaction } from "@/lib/adapters/reaction-handler";
 // Photon inbound: "pay the electric bill", "yes 3fa9c1", "status".
@@ -9,7 +10,7 @@ import {
   targetsPrivateMedia,
   type PhotonEvent,
 } from "@/lib/adapters/photon";
-import { receiveMedia } from "@/lib/adapters/photon-media";
+import { receiveMedia, targetsIntake } from "@/lib/adapters/photon-media";
 import {
   photonThreadReference,
   readReceiptTarget,
@@ -31,6 +32,8 @@ export async function POST(req: Request) {
   }
   if (!payload || typeof payload !== "object")
     return new Response("invalid event", { status: 400 });
+  const tester = await forwardTester(payload, raw, req.headers);
+  if (tester) return tester;
   // The optional, one-use rehearsal never records the correction as chat.
   // Only the exact signed reply to its dedicated simulation qualifies.
   if (
@@ -61,7 +64,8 @@ export async function POST(req: Request) {
     content?.type === "voice" ||
     content?.type === "group" ||
     (content?.type === "text" &&
-      targetsPrivateMedia(payload.data?.object?.parentMessageId))
+      (targetsPrivateMedia(payload.data?.object?.parentMessageId) ||
+        targetsIntake(content.text, payload.data?.object?.parentMessageId)))
   ) {
     const result = await receiveMedia(payload, seen);
     await receipt;

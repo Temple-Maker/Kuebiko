@@ -47,6 +47,7 @@ beforeEach(() => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuebiko-research-"));
   config.dataDir = tmp;
   vi.stubEnv("OPENAI_API_KEY", key);
+  vi.stubEnv("KUEBIKO_PLANNER_MODEL", undefined);
   vi.stubEnv("KUEBIKO_WEB_SEARCH", "1");
   vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", "5");
   vi.stubGlobal(
@@ -221,7 +222,7 @@ it("sends only the question to the fixed Responses endpoint with one bounded sea
     redirect: "error",
     cache: "no-store",
   });
-  expect(deadline).toHaveBeenCalledWith(12_000);
+  expect(deadline).toHaveBeenCalledWith(40_000);
   expect(init?.signal).toBe(deadline.mock.results[0].value);
   expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + key);
   const body = String(init?.body);
@@ -229,14 +230,29 @@ it("sends only the question to the fixed Responses endpoint with one bounded sea
   expect(body).not.toContain(privateData);
   expect(JSON.parse(body)).toEqual({
     input: query,
-    model: "gpt-5.4-mini",
+    model: "gpt-6.3-astra",
+    reasoning: { effort: "medium" },
+    text: { verbosity: "low" },
     store: false,
     tools: [{ type: "web_search", search_context_size: "low" }],
     tool_choice: "required",
     max_tool_calls: 1,
-    max_output_tokens: 450,
+    max_output_tokens: 4096,
     instructions: expect.any(String),
   });
+});
+
+it("refuses an unsupported model before reserving a search and never falls back on rejection", async () => {
+  vi.stubEnv("KUEBIKO_WEB_SEARCH_DAILY_LIMIT", "1");
+  vi.stubEnv("KUEBIKO_PLANNER_MODEL", "untrusted");
+  expect((await researchForAgent(query)).status).toBe("blocked");
+  expect(network).not.toHaveBeenCalled();
+  vi.stubEnv("KUEBIKO_PLANNER_MODEL", "gpt-6.3-astra");
+  network.mockResolvedValueOnce(new Response(null, { status: 400 }));
+  expect((await researchForAgent(query)).status).toBe("blocked");
+  expect((await researchForAgent(query)).status).toBe("blocked");
+  expect(network).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body)).model).toBe("gpt-6.3-astra");
 });
 
 it("only links the provider's distinct citation URLs, ignoring titles and model links", async () => {
@@ -281,7 +297,8 @@ it("ignores intermediate commentary and requires one search before the final ans
       output: [
         commentary,
         { type: "reasoning" },
-        search,
+        { ...search, action: { type: "search", queries: [query] } },
+        { type: "reasoning" },
         { ...message, phase: "final_answer" },
       ],
     }),

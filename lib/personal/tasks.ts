@@ -47,6 +47,7 @@ type Ledger = DB & {
     tasks: Task[];
     reminders: Reminder[];
     cancellations?: string[];
+    namedCompletions?: string[];
     choice?: ReminderChoice;
   };
 };
@@ -192,11 +193,29 @@ const unverifiedTask =
 // An unambiguous task change needs only the user's own words. This path
 // stays available if the planner is unavailable and cannot touch reminders.
 export function handleTaskChange(text: string, context: Context) {
+  if (taskCompletionTitle(text)) return runTaskCommand(text.trim(), context, text);
   const command = intent(text);
   if (!command || !/^(?:Add task |Complete task )/.test(command)) return;
   if (/^Add task (?:(?:do )?(?:it|that|this)|those|them|these)$/i.test(command))
     return "What should I add to your task list?";
   return runTaskCommand(command, context, text);
+}
+
+// A direct statement about one activity, never a quote, question, conditional
+// or reference to a pending reminder or calendar conversation.
+function taskCompletionTitle(raw: string) {
+  if (!singleLine(raw) || /[?？"“”‘\p{Cf}]/u.test(raw)) return;
+  const text = titleKey(raw.normalize("NFC")).replace(/^please /, "");
+  const title =
+    /^(?:(?:i'm |i am )?done with |(?:complete|finish|check off) (?:my )?task )(.+)$/.exec(text)?.[1] ??
+    /^mark (?:my )?task (.+?) (?:as )?(?:done|finished|complete)$/.exec(text)?.[1];
+  if (
+    !title ||
+    unsafeRequest.test(title) ||
+    /(?<!\p{L})'|'(?!\p{L})|\b(?:remind(?:er|ers)?|calendar|appointments?|events?|schedule|follow[ -]?ups?|also|then)\b|\band (?:add|complete|mark|finish|cancel|send|remind|book|pay|delete|submit)\b/iu.test(title) ||
+    /^(?:it|that|this|those|these|them|all|everything|(?:my |the )?tasks?|task #?\d+|#?\d+)$/.test(title)
+  ) return;
+  return title;
 }
 
 // An exception can occur on either side of the atomic rename. Check the
@@ -264,12 +283,13 @@ function runTaskCommand(
     command,
   );
   const finish = /^complete +task\b(.*)$/is.exec(command);
+  const named = !parts && taskCompletionTitle(originalText);
   const referential = context.by === "photon" && retractsReminder(command);
   const shortStop = context.by === "photon" && !config.photon.mock &&
     /^(?:stop|cancel)[.!]?$/i.test(command);
   const cancel = cancellation(originalText) ?? (referential || shortStop ? {} : undefined);
   const remind = !!parts || /^remind +me\b/i.test(command);
-  if (!add && !list && !finish && !remind && !cancel) return;
+  if (!add && !list && !finish && !named && !remind && !cancel) return;
   const phone = context.by === "photon";
   if (!phone && context.by !== "web")
     return "Use your own chat or paired phone for personal requests.";
@@ -318,8 +338,32 @@ function runTaskCommand(
         return reminderList(reminders, visible, owner, phone);
       }
 
-      if (finish) {
-        const n = Number(/^ +#?([1-9]\d*)[.!]?$/.exec(finish[1])?.[1]);
+      if (finish || named) {
+        let n: number;
+        if (named) {
+          if (context.parentMessageId !== undefined)
+            return "I left the list unchanged. Check “My tasks” for the current numbers.";
+          // Resolve and consume the original message under the same lock.
+          // A replay must not pick a different task after the list changes.
+          if (source && (db.personal.namedCompletions?.includes(source) ||
+              tasks.some(t => t.completedBy === source)))
+            return "I already handled that request.";
+          // Include completed matches so a reused title requires a stable number.
+          const matches = tasks.flatMap((t, i) =>
+            visible(t) && titleKey(t.text.normalize("NFC")) === named ? [i + 1] : [],
+          );
+          if (!matches.length) return "I couldn’t match that title. Check “My tasks” for the task number.";
+          if (source) (db.personal.namedCompletions ??= []).push(source);
+          if (matches.length > 1) {
+            const open = matches.filter(number => !tasks[number - 1].done);
+            if (!open.length) return "Those tasks are already checked off.";
+            return "That title was used more than once. Choose an open task by number.\n" +
+              open.slice(0, 10).map(number => "Complete task " + number).join("\n");
+          }
+          n = matches[0];
+        } else {
+          n = Number(/^ +#?([1-9]\d*)[.!]?$/.exec(finish![1])?.[1]);
+        }
         const item = tasks[n - 1];
         if (!item || !visible(item)) return "Which task did you finish?";
         if (sentMs < item.createdAt)

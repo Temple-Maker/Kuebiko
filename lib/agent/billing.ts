@@ -11,6 +11,7 @@ import { previous } from "../trust/receipts";
 import { bridgedBrowser } from "./bridge";
 import crypto from "node:crypto";
 import { config } from "../config";
+import { astraModel } from "../autonomy/planner-settings.mjs";
 import { lookupAccount, clinic, pay } from "../accounts";
 import { notify } from "../adapters/notify";
 import { id, read, update, now, type Run } from "../store";
@@ -212,10 +213,13 @@ export async function billing(
         function recordUsage(input: number, output: number) {
           inputTokens += input;
           outputTokens += output;
+          // Estimate at standard uncached token rates, excluding tool fees.
           const modelUsd =
-            config.llm.model === "gpt-5.4-mini"
-              ? (inputTokens * 0.75 + outputTokens * 4.5) / 1e6
-              : undefined;
+            config.llm.model === astraModel && config.llm.provider === "openai" && !process.env.LLM_BASE_URL
+              ? (inputTokens * 8 + outputTokens * 40) / 1e6
+              : config.llm.model === "gpt-5.4-mini"
+                ? (inputTokens * 0.75 + outputTokens * 4.5) / 1e6
+                : undefined;
           patch({ inputTokens, outputTokens, modelUsd });
         }
         patch({ modelUsed });

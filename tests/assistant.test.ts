@@ -1596,3 +1596,67 @@ it("cannot dispatch a schedule from a public lookup", async () => {
     expect(turn.allowed).not.toContain("schedule_reminder");
   expect(handleScheduleTool).not.toHaveBeenCalled();
 });
+
+it("checks a discovered venue without copying the planner’s address request or unrelated context", async () => {
+  const original = "Find me two fun things to do with my 6-year-old in San Francisco this Saturday.";
+  log("in", original);
+  log("out", "Time to pick up your daughter from soccer practice.");
+  const text = "Actually, it’s supposed to rain and I only have $40 total for both of us. What would you recommend?";
+  vi.mocked(researchForAgent)
+    .mockResolvedValueOnce(verified("Web research · Green Museum has a workshop.\nhttps://green.example.org/events"))
+    .mockResolvedValueOnce(verified("Web research · Green Museum admission is free.\nhttps://green.example.org/visit"));
+  plan(
+    use("research", { goal: "find_option", mode: "find_matches", category: "family activities", query: "Saturday" }, "one"),
+    use("research", { goal: "find_option", mode: "verify", subject: "Green Museum", query: "hours admission registration address", criteria: "my daughter after soccer" }, "two"),
+    say("The Green Museum workshop has free admission."),
+  );
+  expect(await converse(text, web)).toContain("free admission");
+  expect(researchForAgent).toHaveBeenCalledTimes(2);
+  const [check, mode] = vi.mocked(researchForAgent).mock.calls[1];
+  expect(mode).toBe("verify");
+  expect(check).toMatch(/^Green Museum hours fees registration indoor activities age 6 in San Francisco, CA Saturday .* up to 40 dollars incl fees adult and child$/);
+  expect(check).not.toMatch(/address|daughter|soccer/i);
+});
+
+it("keeps a family outing across a reminder and a change in budget and conditions", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-13T22:00:00Z"));
+  try {
+    const original = "Find me two fun things to do with my 6-year-old in San Francisco this Saturday.";
+    const revised = "Actually, it’s supposed to rain and I only have $40 total for both of us. What would you recommend?";
+    const result = "The library has a free indoor workshop. The museum has a $20 family ticket.";
+    vi.mocked(researchForAgent).mockResolvedValue(verified("Web research · " + result + "\nhttps://museum.example.org/info"));
+    const find = () => use("research", {
+      goal: "find_option", mode: "find_matches", category: "family-friendly things to do",
+      query: "San Francisco 2026-12-19",
+    }, "outing");
+    plan(find(), say(result));
+    expect(await converse(original, web)).toContain("workshop");
+    expect(researchForAgent).toHaveBeenLastCalledWith(
+      "two activities for kids age 6 in San Francisco, CA Saturday December 19 2026",
+      "find_matches",
+    );
+    log("in", original);
+    log("out", "I didn’t search. Public questions only. Leave out names, addresses, health details and secrets.");
+    log("out", "Time to pick up your daughter from soccer practice.");
+    const turns = plan(find(), say(result));
+    expect(await converse(revised, web)).toContain("workshop");
+    expect(turns[0].allowed).toContain("research");
+    expect(researchForAgent).toHaveBeenLastCalledWith(
+      "two indoor activities for kids age 6 in San Francisco, CA Saturday December 19 2026 up to 40 dollars total for one adult and one child including fees",
+      "find_matches",
+    );
+    log("in", revised);
+    log("out", "Which city should I check the forecast for?");
+    log("in", "San Francisco");
+    log("out", "Which day should I check the forecast for?");
+    plan(find(), say(result));
+    expect(await converse("Tomorrow.", web)).toContain("workshop");
+    expect(researchForAgent).toHaveBeenLastCalledWith(
+      "two indoor activities for kids age 6 in San Francisco, CA Monday December 14 2026 up to 40 dollars total for one adult and one child including fees",
+      "find_matches",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -2,6 +2,8 @@
 // picking the next observed control and asking for missing information.
 import fs from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
+import { plannerSettings } from "../lib/autonomy/planner-settings.mjs";
+const settings = plannerSettings(550, true);
 const tool = (name, description, properties) => ({
   type: "function",
   name,
@@ -76,23 +78,22 @@ while (Date.now() < until && !fs.existsSync(dir + "exit")) {
     const r = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(19000),
+      signal: AbortSignal.timeout(settings.timeoutMs),
       headers: {
         Authorization: "Bearer " + process.env.OPENAI_API_KEY,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "gpt-5.4-mini",
+        ...settings.request,
         store: false,
         instructions: prompt,
         input: body,
         tools,
         tool_choice: "required",
         parallel_tool_calls: false,
-        reasoning: { effort: "low" },
-        max_output_tokens: 550,
       }),
     });
+    if (!r.ok) throw Error("Planner unavailable");
     const raw = await r.json();
     const calls = raw.output?.filter((x) => x.type === "function_call");
     if (raw.status === "completed" && calls?.length === 1)

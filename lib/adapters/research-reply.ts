@@ -1,7 +1,7 @@
 import { config } from "../config";
 import { type Message } from "../store";
 import { publicLink } from "../personal/research";
-import { photonParts } from "./photon-links";
+import { maxResearchSources, photonParts } from "./photon-links";
 
 const prefix = "Web research · ";
 
@@ -29,7 +29,8 @@ export function citationFields(
   text: string,
   id: string,
 ): { researchLinks?: string[]; researchSources?: string[] } {
-  const split = /^source-[a-f0-9]{64}-[1-4]$/.test(id);
+  const part = /^source-[a-f0-9]{64}-([1-9])$/.exec(id);
+  const split = part !== null && Number(part[1]) <= maxResearchSources;
   if (split ? text.includes("\n") : !text.startsWith(prefix)) return {};
   const envelope = split ? prefix + "Reference\n" + text : text;
   const lines = envelope.split("\n");
@@ -37,7 +38,7 @@ export function citationFields(
   while (lines.length > 1 && /^https:\/\//i.test(lines.at(-1)!)) {
     const original = lines.pop()!;
     if (
-      links.length === 4 ||
+      links.length >= maxResearchSources ||
       original.length > 240 ||
       !publicLink(original) ||
       !publicQuery(new URL(original).search)
@@ -138,7 +139,7 @@ export function sourceEnvelope(m: Message) {
     m.privateKind ||
     !Array.isArray(links) ||
     links.length < 1 ||
-    links.length > 4 ||
+    links.length > maxResearchSources ||
     !links.every((l) => typeof l === "string" && !/[\r\n]/.test(l))
   )
     return m.text;

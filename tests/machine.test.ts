@@ -83,6 +83,39 @@ it("accepts one value and preserves the smallest supported increment", async () 
   );
 });
 
+it.each([
+  { mean: 2.1 },
+  { median: 1.6 },
+  { min: -3 },
+  { max: 8 },
+  { sum: 9 },
+  { mean: 2.25, sum: 9 },
+])("rejects plausible guest statistics that disagree with the input %j", async (bad) => {
+  reply(JSON.stringify({ ...summary, ...bad }));
+  expect(await handleMachineText("machine stats 7 -2 2.5 .5")).toMatch(
+    /couldn’t verify/,
+  );
+});
+
+it("verifies decimals at guest precision before rounding them for display", async () => {
+  reply(JSON.stringify({
+    count: 4, mean: 0.27500025, median: 0.2500005,
+    min: 0.1, max: 0.5, sum: 1.100001,
+  }));
+  expect(await handleMachineText("machine stats .300001 .1 .5 .2")).toContain(
+    "Mean 0.27500025 · Median 0.2500005 · Min 0.1 · Max 0.5 · Sum 1.100001",
+  );
+  const tiny = {
+    count: 3, mean: 1 / 3_000_000, median: 0.000001,
+    min: -10_000_000, max: 10_000_000, sum: 0.000001,
+  };
+  const command = "machine stats 10000000 .000001 -10000000";
+  reply(JSON.stringify(tiny));
+  expect(await handleMachineText(command)).toContain("Mean 0.00000033 · Median 0.000001");
+  reply(JSON.stringify({ ...tiny, mean: 0.00000033 }));
+  expect(await handleMachineText(command)).toMatch(/couldn’t verify/);
+});
+
 it("declines unrelated requests and never starts a machine for malformed lists", async () => {
   for (const command of [
     "yes", "no", "help", "machine status", "machine check now",

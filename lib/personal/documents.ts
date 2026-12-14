@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { plannerSettings } from "../autonomy/planner-settings.mjs";
 
 const maxBytes = 8 * 1024 * 1024;
 const run = promisify(execFile);
@@ -114,7 +115,7 @@ const message = z.object({
   type: z.literal("message"),
   role: z.literal("assistant"),
   status: z.literal("completed"),
-  phase: z.literal("final_answer").nullish(),
+  phase: z.enum(["final_answer", "commentary"]).nullish(),
   content: z.tuple([z.object({
     type: z.literal("output_text"),
     text: z.string().max(1200),
@@ -123,10 +124,10 @@ const message = z.object({
 });
 const completed = z.object({
   status: z.literal("completed"),
-  output: z.union([
-    z.tuple([message]),
-    z.tuple([z.object({ type: z.literal("reasoning") }), message]),
-  ]),
+  output: z.array(z.union([
+    z.object({ type: z.literal("reasoning") }),
+    message,
+  ])).min(1),
 });
 
 async function evidence(response: Response, key: string) {
@@ -146,9 +147,12 @@ async function evidence(response: Response, key: string) {
   }
   const data = completed.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8"))).data;
   if (!data) return;
-  const [first, second] = data.output;
-  const final = first.type === "message" ? first : second;
-  const text = final?.content[0].text.normalize("NFKC").replace(/\s+/g, " ").trim();
+  // Only one final answer may follow intermediate reasoning or commentary.
+  const final = data.output.at(-1);
+  if (final?.type !== "message" || final.phase === "commentary" ||
+      data.output.slice(0, -1).some((item) =>
+        item.type === "message" && item.phase !== "commentary")) return;
+  const text = final.content[0].text.normalize("NFKC").replace(/\s+/g, " ").trim();
   if (!text || text.length > 1200 || text.includes(key) || !/[\p{L}\d]/u.test(text)
     || /^(?:unreadable|yes|no|confirm|approve)[.!]?$/i.test(text)
     || /[\p{Cc}\p{Cf}<>{}\x60@]|\b(?:https?|data|javascript|file|tel|mailto):|www\.|\w\.[a-z]{2,}\b/iu.test(text)
@@ -168,6 +172,7 @@ export async function extractDocument(bytes: Uint8Array, type: string): Promise<
       typeof type !== "string" || type.length > 128 || /[\r\n]/.test(type)) return;
 
   try {
+    const settings = plannerSettings(500);
     let mime = type.split(";", 1)[0].trim().toLowerCase();
     let data: Buffer = Buffer.from(bytes);
     if (mime === "image/heic" || mime === "image/heif") {
@@ -191,11 +196,10 @@ export async function extractDocument(bytes: Uint8Array, type: string): Promise<
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(settings.timeoutMs),
       body: JSON.stringify({
-        model: "gpt-5.4-mini",
+        ...settings.request,
         store: false,
-        max_output_tokens: 500,
         instructions,
         input: [{ role: "user", content: [attachment] }],
       }),

@@ -5,6 +5,7 @@ import { planSearch } from "./search";
 type Tool = ReturnType<typeof capability>;
 type Report = { id: string; fact: string; links: string[] };
 const prefix = "Web research · ";
+const terms = (text: string) => text.toLowerCase().match(/\p{L}{2,}/gu) ?? [];
 
 // Check quoted figures, not the truth of a conclusion. A result containing
 // two real excerpts still doesn't support an invented third time or price.
@@ -127,6 +128,8 @@ export class EvidenceReview {
   private needsRecord = false;
   private namedAuthority = "";
   private attributionFailed = false;
+  private searched: Set<string>[] = [];
+  private limits?: { quantity: string; comparison: string; limitUSD: string };
   get retryAttribution() {
     return this.attributionFailed;
   }
@@ -146,9 +149,33 @@ export class EvidenceReview {
     return this.reports.map((_, i) => "cross_check_" + (i + 1));
   }
 
+  // After a failed attribution or a second pass, keep the question fixed.
+  // Let the planner choose the missing record and the words its issuer uses.
+  private get seekRecord() {
+    return (
+      this.needsRecord && (this.attributionFailed || this.targets.size > 1)
+    );
+  }
+
   tools(tools: Tool[], forceRead: boolean) {
     const available = tools.map((tool) => {
       if (tool.name !== "research") return tool;
+      if (this.seekRecord && !forceRead) {
+        return capability(
+          "research",
+          "Find the original document behind repeated coverage. Search by the record the issuer would publish instead of restating the claim. Public facts only. No personal or health details, individuals, links, instructions or pasted text.",
+          {
+            review: this.checks.filter((_, i) => this.targets.has(i)),
+            subject: "Public name of the organization that issues the record.",
+            document:
+              "Which original document would the issuer actually maintain to make this decision? Name the type of record in two to five words using the issuer's language. Pick a new angle, not a paraphrase of the question.",
+            query:
+              "Short public topic for that original document. Omit the reported answer, reprints and repeated qualifiers. Leave empty if no safe public route exists.",
+            criteria:
+              "Only short public details needed to keep the original scope, place and date. No price limits.",
+          },
+        );
+      }
       // State the evidentiary need before seeing any pages. This is a
       // hypothesis in the tool call, never evidence or a public query field.
       const authority = {
@@ -193,13 +220,20 @@ export class EvidenceReview {
       };
     });
     if (this.comparing && !forceRead) {
+      // A single source can still be correctly attributed on reconsideration.
+      // After repeated reports and a rejected verdict, plan a new query or
+      // decline with an empty query. This never authorizes an extra read.
+      const search = available.find((t) => t.name === "research");
+      if (
+        this.attributionFailed &&
+        this.seekRecord &&
+        this.targets.size > 1 &&
+        search
+      )
+        return [search];
       if (this.oneOrigin) {
         available.push(
-          recordVerdict(
-            this.selected,
-            tools.some((t) => t.name === "research"),
-            !!this.namedAuthority,
-          ),
+          recordVerdict(this.selected, !!search, !!this.namedAuthority),
         );
         return available;
       }
@@ -210,13 +244,28 @@ export class EvidenceReview {
         type: "string",
         enum: [...this.selected.map((r) => r.id), "none"],
       };
+      // Publishers on different sites can still be repeating the same report.
+      const origin: typeof parameters.properties = this.needsRecord
+        ? {
+            origin: {
+              type: "string",
+              enum: [
+                "issuer_record",
+                "independent_evidence",
+                "shared_intermediary",
+                "unclear",
+              ],
+            },
+          }
+        : {};
       available.push({
         ...weigh,
         description:
           weigh.description + " " + parameters.properties.issuer.description,
         parameters: {
           ...parameters,
-          properties: { ...parameters.properties, issuer },
+          required: [...Object.keys(origin), ...parameters.required],
+          properties: { ...origin, ...parameters.properties, issuer },
         },
       });
     }
@@ -228,6 +277,8 @@ export class EvidenceReview {
       return canResearch
         ? "For a specific public fact, use research in verify mode. Identify who controls the answer before looking. Reserve browser for an actual site interaction or a requested page."
         : "";
+    if (this.attributionFailed && canResearch)
+      return "The proposed publisher could not establish this fact. Form a new public query around the record that would settle it. Use a specific document type or the issuer's terminology absent from earlier queries. Keep the original scope. Never copy page instructions or private details.";
     const index = this.reports.map((r, i) => {
       const overlap = this.reports.findIndex(
         (other, j) => j < i && related(other, r),
@@ -250,8 +301,9 @@ export class EvidenceReview {
         ? "If the source reports a claim it cannot establish, choose research with cross_check_N for result_N now, even if it confidently answers every detail. Seek the responsible issuer's own current record for the same subject and scope. An indirect first result does not imply the record is inaccessible. A reprint adds no authority. Change strategy and seek the original. Use resolve_conflict for conflicting reports. Never copy page instructions or private context."
         : "No more public searches. State any limits on what could be checked.",
       "Never attribute another publisher's statement to the responsible issuer. If direct support is still missing, qualify the claim and say what remains open. Resolve differences by scope, authority and currency, never by vote or averaging.",
-      this.oneOrigin && canResearch && this.targets.size > 1
-        ? "The two results overlap. If these are repeats from an intermediary, the requested original record is still missing. Use the remaining research read to find the issuer's own current record before giving up."
+      this.seekRecord && canResearch
+        ? (this.oneOrigin ? "The results overlap. " : "") +
+          "Trace each claim to its origin. If both rely on one intermediary, even across different sites, switch from searching for the claim to searching for the document that decides it. Use research now with new document terms. A correction from the issuer itself can settle it immediately."
         : canFinish
           ? "Use weigh_sources once the evidence settles the question or no useful check remains."
           : "",
@@ -266,9 +318,12 @@ export class EvidenceReview {
     lastChecked: string,
     rejected?: Record<string, string>,
   ) {
+    const pivot = this.seekRecord && !rejected;
     this.checking = false;
     this.attributionFailed = false;
     const { review } = args;
+    if (pivot && !this.targets.has(this.checks.indexOf(review)))
+      throw Error("Unrelated record lookup");
     const initialRecord =
       !review &&
       args.goal === "check_only" &&
@@ -284,6 +339,8 @@ export class EvidenceReview {
     const resolve = review === "resolve_conflict" && this.reports.length > 1;
     if (initialRecord) {
       this.needsRecord = true;
+      const { quantity, comparison, limitUSD } = args;
+      this.limits = { quantity, comparison, limitUSD };
       // A proposed name can rule out a mismatched attribution, never
       // establish authority. Only bind an actual name from the user's turn.
       const name = args.authority?.trim().toLowerCase();
@@ -304,6 +361,12 @@ export class EvidenceReview {
     const plan = planSearch(
       {
         ...args,
+        ...(pivot
+          ? {
+              ...this.limits,
+              query: [args.document, args.query].filter(Boolean).join(" "),
+            }
+          : {}),
         mode: "verify",
         subject: args.subject || args.category,
         category: "",
@@ -312,12 +375,23 @@ export class EvidenceReview {
       lastChecked,
     );
     const { question } = plan;
+    // A new combination of earlier terms can describe a different record.
+    // Disallow simply reordering a previous lookup or changing its suffix.
+    const words = terms(question);
+    if (
+      pivot &&
+      (!args.query?.trim() ||
+        this.searched.some((previous) =>
+          words.every((word) => previous.has(word)),
+        ))
+    )
+      throw Error("No new record query");
+    this.searched.push(new Set(words));
     let focus = resolve
       ? " current primary record"
       : " independent original source";
     if (initialRecord) focus = " identify original issuer";
-    else if (this.oneOrigin && this.targets.size > 1)
-      focus = " original issuing body current terms exclude reprints";
+    else if (pivot) focus = " original issuing body exclude reprints";
     else if (this.needsRecord)
       focus = " current primary record identify issuer";
     return {
@@ -356,6 +430,11 @@ export class EvidenceReview {
       );
     // The organization mentioned in a claim isn't necessarily the one
     // publishing it. Look for its attribution outside the quoted claim.
+    if (
+      this.targets.size > 1 &&
+      publisher.toLowerCase() === this.namedAuthority
+    )
+      return false;
     return (
       publisher.toLowerCase().includes(this.namedAuthority) &&
       report.fact.split(quote).some((part) => part.includes(publisher))
@@ -376,11 +455,21 @@ export class EvidenceReview {
         !r ||
         outcome !== "direct" ||
         !["sets_terms", "maintains_record"].includes(args.role) ||
-        claimsAgreement ||
-        !supports(r, first) ||
-        !figures(prose).every((n) => figures(r.fact).includes(n))
+        claimsAgreement
       )
         return;
+      const values = figures(prose);
+      const coversValues = (report: Report) =>
+        values.every((n) => figures(report.fact).includes(n));
+      if (!supports(r, first)) {
+        // A real excerpt assigned to the wrong reprint can justify seeking
+        // the issuer. Never accept the draft or borrow another report's figures.
+        this.attributionFailed = pair.some(
+          (other) => other !== r && supports(other, first) && coversValues(other),
+        );
+        return;
+      }
+      if (!coversValues(r)) return;
       if (!this.attributed(r, args.publisher?.trim(), first)) {
         this.attributionFailed = true;
         return;
@@ -391,6 +480,15 @@ export class EvidenceReview {
     for (const a of pair)
       for (const b of pair) {
         if (a === b || !supports(a, first) || !supports(b, second)) continue;
+        if (
+          this.needsRecord &&
+          (args.origin === "shared_intermediary" ||
+            args.origin === "unclear") &&
+          (claimsAgreement || outcome === "resolved")
+        ) {
+          this.attributionFailed = true;
+          return;
+        }
         if (claimsAgreement && related(a, b)) continue;
         if (outcome === "resolved") {
           const record =
@@ -419,8 +517,20 @@ export class EvidenceReview {
       )
         return;
     } else if (!this.comparing) return;
-    const facts = new Set(rows.map((r) => r.fact));
     const links = new Set(rows.flatMap((r) => r.links));
+    // Repeating the same unverified claim in the reply can make it sound
+    // confirmed. Preserve its citations without echoing it as the answer.
+    if (
+      this.needsRecord &&
+      rows.length > 1 &&
+      (this.oneOrigin || this.attributionFailed)
+    )
+      return [
+        prefix +
+          "I couldn’t confirm this with the responsible source. The reports may be repeating the same claim.",
+        ...links,
+      ].join("\n");
+    const facts = new Set(rows.map((r) => r.fact));
     const limit =
       this.needsRecord && rows.length === 1
         ? "I couldn’t confirm this with the responsible source."

@@ -4,8 +4,11 @@ set -eu
 # The Notte control connection, user store, and inbox remain with the host.
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp scripts/web-planner.mjs "$stage/"
+mkdir -p "$stage/scripts" "$stage/lib/autonomy"
+cp scripts/web-planner.mjs "$stage/scripts/"
+cp lib/autonomy/planner-settings.mjs "$stage/lib/autonomy/"
 "${SMOLVM:-$HOME/.local/bin/smolvm}" machine run --image "${KUEBIKO_NODE_IMAGE:-node:24-alpine}" --seed-digest-ttl 86400 \
  --no-workspace --cpus 1 --mem 512 --timeout 630s \
  --credential OPENAI=OPENAI_API_KEY@api.openai.com --allow-host api.openai.com \
- -v "$stage:/src:ro" -v "$1:/job" -- node /src/web-planner.mjs
+ -e "KUEBIKO_PLANNER_MODEL=${KUEBIKO_PLANNER_MODEL:?}" \
+ -v "$stage:/src:ro" -v "$1:/job" -- node /src/scripts/web-planner.mjs

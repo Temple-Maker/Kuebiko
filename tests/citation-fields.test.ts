@@ -156,9 +156,9 @@ it("does not promote quoted, incoming, malformed or overlong citation lists", as
   log(intro + " Visit " + museum + "\n" + hours);
   log(intro + "\n" + hours + "\nMore follows");
   log(intro + "\n" + museum + "\n" + app + "/watch/abc?year=2026");
-  log([intro, museum, hours, hours, museum, hours].join("\n"));
+  log([intro, museum, hours, hours, museum, hours, museum, hours].join("\n"));
   log(museum + "\n" + hours, { id: "source-" + "a".repeat(64) + "-1" });
-  log(museum, { id: "source-" + "a".repeat(64) + "-5" });
+  log(museum, { id: "source-" + "a".repeat(64) + "-7" });
   for (const message of (await state()).messages) {
     expect(message.researchLinks ?? []).toEqual([]);
     expect(message.researchSources ?? []).toEqual([]);
@@ -182,4 +182,15 @@ it("preserves the app gate, Photon status and private message exclusions", async
   expect(JSON.stringify(result)).not.toMatch(/internal-id|webhook|test-cookie/);
   config.photon = { ...config.photon, mock: false, spaceId: "offline" };
   expect((await state()).photon).toBe(true);
+});
+
+it("screens every member of a six-citation group, including the last two", async () => {
+  const urls = Array.from({ length: 6 }, (_, i) => "https://museum.example.org/site-" + (i + 1));
+  log([intro, ...urls].join("\n"));
+  log([intro, ...urls.slice(0, 5), app + "/watch/private"].join("\n"));
+  log(urls[5], { id: "source-" + "a".repeat(64) + "-6" });
+  const { messages } = await state();
+  expect(messages[0].researchLinks).toEqual(urls);
+  expect(messages[1].researchLinks ?? []).toEqual([]);
+  expect(messages[2].researchLinks).toEqual([urls[5]]);
 });

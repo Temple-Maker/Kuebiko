@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { safeWebUrl } from "../autonomy/urls";
 
 type PhotonPart = { text: string; key: string };
+// Three bounded reads can return two verified citations each.
+export const maxResearchSources = 6;
 const researchPrefix = "Web research · ";
 const privateHost =
   /(?:^|\.)(?:notte\.cc|traceroot\.ai|cal\.com|docs\.google\.com|drive\.google\.com|forms\.gle|bit\.ly|t\.co|tinyurl\.com)$/i;
@@ -29,7 +31,7 @@ function publicCitation(raw: string, appHost: string) {
   );
 }
 
-// The research tools append up to four verified sources as the final lines.
+// The research tools append verified sources as the final lines.
 // For other replies the caller must explicitly authorize the exact URLs.
 export function photonParts(
   text: string,
@@ -47,7 +49,7 @@ export function photonParts(
   while (lines.length && /^https:\/\//i.test(lines.at(-1)!)) {
     const url = lines.pop()!;
     if (
-      sources.length >= 4 ||
+      sources.length >= (research ? maxResearchSources : 4) ||
       (!research && !approved.includes(url)) ||
       !publicCitation(url, appHost)
     )

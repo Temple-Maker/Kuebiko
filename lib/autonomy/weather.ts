@@ -1,4 +1,5 @@
 import { isLocationText } from "../personal/location";
+import { publicPlace } from "../personal/public-place";
 import { researchForAgent } from "../personal/research";
 import { capability, type Turn } from "./model";
 import { ReadAttempts, unsupportedReceipt } from "./recovery";
@@ -19,11 +20,12 @@ export const weatherTool = capability(
   "Check a local forecast or current conditions, including a decision that depends on rain. An activity or packing note on its own does not need a forecast.",
   {
     place:
-      "Only the public city or district verbatim from the current message. Empty if unknown. No addresses, people, coordinates, or inferred location.",
+      "Only a public city or district verbatim from the current message. When answering a day clarification, keep the city just supplied for this forecast. Empty if unknown. No addresses, people, coordinates, or inferred location.",
   },
 );
 
 export const askCity = "Which city should I check the forecast for?";
+export const askDay = "Which day should I check the forecast for?";
 export const noForecast =
   "I couldn’t verify the forecast for that place and time.";
 
@@ -33,12 +35,33 @@ const weather =
   /\b(?:weather|forecasts?|umbrella|raincoat|rain jacket|temperature|how (?:hot|cold|warm|windy)|stay dry)\b/i;
 const noSearch =
   /\b(?:(?:do not|don['’]t|never|without) (?:\w+ )?(?:look(?:ing)?|check(?:ing)?|search(?:ing)?|brows(?:e|ing)|research(?:ing)?|us(?:e|ing))|no (?:web|search|lookup|browsing))\b/i;
+const outing =
+  /\b(?:recommend\w*|suggest\w*|ideas?|activities|things to do|outings?|indoor\w*|what (?:else )?(?:can|could|should|would) (?:i|we|you) (?:do|try)|where (?:can|could|should) (?:i|we) go)\b/i;
+const explicitForecast = [
+  /\b(?:will|is) it (?:going to |supposed to |likely to )?(?:rain\w*|snow\w*|be (?:hot|cold|sunny|wet|windy))\b/i,
+  /\b(?:check|verify|confirm) (?:whether|if) (?:it |there )[^?.!]{0,30}\b(?:rain\w*|snow\w*)\b/i,
+  /\b(?:check|compare|look up|what(?:['’]s| is)|how(?:['’]s| is)) [^?.!]{0,35}\b(?:weather|forecasts?|temperature|chance of rain)\b/i,
+  /\bhow (?:hot|cold|warm|windy)\b/i,
+];
+const packingQuestion =
+  /\b(?:should|do|will) (?:i|we) (?:need|bring|take|pack|carry|wear) [^?.!]{0,15}\b(?:umbrella|raincoat|rain jacket)\b/i;
+const rainyDayActivity =
+  /\brainy[ -]day (?=ideas?|activities|options?|picks?|outings?|plans?|trips?|dates?|alternatives?|places?|things to do)\b/gi;
 
 function forecastQuestion(text: string) {
   if (noSearch.test(text) || (!weather.test(text) && !conditions.test(text)))
     return false;
+  // A question mark can belong to the outing. Keep the user's premise
+  // local unless they actually ask to check the conditions.
+  const explicit = explicitForecast.some((pattern) => pattern.test(text));
   if (
-    /\b(?:remind|reminder|task|draft|write|translate|explain|define|lyrics|story|poem|convert|usually|typically|average|climate|rainy[ -]day|if it rains|in case of rain|stock|sales|revenue|profit|market|earnings|economic|financial|oven|bake)\b/i.test(
+    !explicit &&
+    (/\b(?:rainy[ -]day|if it rains|in case of rain)\b/i.test(text) ||
+      (outing.test(text) && !packingQuestion.test(text)))
+  )
+    return false;
+  if (
+    /\b(?:remind|reminder|task|draft|write|translate|explain|define|lyrics|story|poem|convert|usually|typically|average|climate|stock|sales|revenue|profit|market|earnings|economic|financial|oven|bake)\b/i.test(
       text,
     ) ||
     /^(?:why|how (?:does|do)|what causes|what is (?:an? )?(?:rain|umbrella|snow))\b/i.test(
@@ -56,6 +79,7 @@ function forecastQuestion(text: string) {
       text,
     );
   return (
+    explicit ||
     comparisonRequested(text) ||
     /^(?:the )?(?:weather|forecast|temperature)\b/i.test(text) ||
     /\b(?:will it|is it|is there|any chance|chance of|how (?:cold|hot|warm|windy)|what['’]s|what is|check|look up|should (?:we|i)|do (?:we|i) need|will (?:we|i) need|can (?:i|we) leave)\b/i.test(
@@ -65,36 +89,49 @@ function forecastQuestion(text: string) {
   );
 }
 
-// Only carry the question across our own immediate request for a city. The
-// location itself must come from the new message, never from the transcript.
+function message(history: Turn[], index: number, role: "user" | "assistant") {
+  const turn = history.at(index);
+  return turn && "role" in turn && turn.role === role ? turn.content : "";
+}
+
+// Only resume our own unanswered forecast prompt. A date must be the whole
+// answer. Never mine an earlier weather report or unrelated chat for a city.
+function dayReply(text: string, history: Turn[]) {
+  if (message(history, -1, "assistant") !== askDay) return;
+  const window = windowFor(text);
+  if (!window || words(text) !== words([window.when, window.part].filter(Boolean).join(" ")))
+    return;
+  const prior = message(history, -2, "user");
+  if (forecastQuestion(prior)) return { request: prior, location: prior, window };
+  const request = message(history, -4, "user");
+  if (message(history, -3, "assistant") !== askCity || !forecastQuestion(request)) return;
+  const city = prior.trim().replace(/(?:,? (?:thanks|please))?[.!?]*$/i, "");
+  if (publicPlace(city)) return { request, location: city, city, window };
+}
+
 export function weatherRequest(text: string, history: Turn[]) {
   if (forecastQuestion(text)) return text;
-  const ask = history.at(-1),
-    prior = history.at(-2);
+  const prior = message(history, -2, "user");
   if (
-    ask &&
-    "role" in ask &&
-    ask.role === "assistant" &&
-    ask.content === askCity &&
-    prior &&
-    "role" in prior &&
-    prior.role === "user" &&
-    forecastQuestion(prior.content) &&
+    message(history, -1, "assistant") === askCity &&
+    forecastQuestion(prior) &&
     /^[\p{L} ,.'’-]{2,60}$/u.test(text) &&
     !/\b(?:no|yes|stop|cancel|never mind|instead|forget|help|don't|don’t|tell|write|send|remind|call|show|add|search|book|forecast)\b/i.test(
       text,
     )
   )
-    return prior.content;
+    return prior;
+  return dayReply(text, history)?.request;
 }
 
 export function unsolicitedForecast(question: string, request: string) {
+  const topic = question.replace(rainyDayActivity, "");
   const lookup =
     /\b(?:weather|precipitation|chance of rain|rain chance|raining|snowing|current conditions)\b/i.test(
-      question,
+      topic,
     ) ||
-    (conditions.test(question) &&
-      /\b(?:forecast|today|tonight|tomorrow|now|currently)\b/i.test(question));
+    (conditions.test(question) && /\bforecasts?\b/i.test(question)) ||
+    (conditions.test(topic) && /\b(?:today|tonight|tomorrow|now|currently)\b/i.test(topic));
   return lookup && (noSearch.test(request) || !forecastQuestion(request));
 }
 
@@ -108,7 +145,7 @@ export function weatherClaim(text: string, request: string) {
   )
     return false;
   return text.split(/(?<=[.!?])\s+|\n/).some((line) => {
-    const s = line.replace(/[*_]/g, "").replaceAll("’", "'").trim();
+    const s = line.replace(/[*_]/g, "").replaceAll("’", "'").replace(rainyDayActivity, "").trim();
     if (
       /^(?:if |in case |whether |you (?:said|mentioned)|(?:do you want|want me|would you like) (?:me )?to (?:check|look)|i (?:can|could|can't|couldn't) (?:check|verify|look up))\b/i.test(
         s,
@@ -187,18 +224,21 @@ export async function checkWeather(
   text: string,
   place: string,
   attempts: ReadAttempts,
+  history: Turn[] = [],
 ) {
+  const reply = dayReply(text, history);
+  if (reply?.city && !place) place = reply.city;
   if (
     !place ||
     !/^[\p{L}][\p{L} ’',.-]{0,43}\p{L}$/u.test(place) ||
-    !words(text).includes(words(place)) ||
+    !words(reply?.location ?? text).includes(words(place)) ||
     /^(?:city|area|town)$|\b(?:my|home|here|me|nearby|location|school|office|house|address|street|road|avenue|drive|lane|apartment|weather|today|tomorrow|now|where|unknown)\b/i.test(
       place,
     )
   )
     return askCity;
-  const window = windowFor(request);
-  if (!window) return "Which day should I check the forecast for?";
+  const window = reply?.window ?? windowFor(request);
+  if (!window) return askDay;
   const { when, part } = window;
   const period = [when, part].filter(Boolean).join(" ");
   const rain = /\b(?:umbrella|rain\w*|showers?|precipitation)\b/i.test(request);

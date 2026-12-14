@@ -218,3 +218,28 @@ it.each(["unrelated", "unknown"])(
     expect(researchForAgent).toHaveBeenCalledTimes(1);
   },
 );
+
+it("keeps all six references over three searches and returns them only on request", async () => {
+  const urls = Array.from({ length: 6 }, (_, i) => "https://library.example.org/branch-" + (i + 1));
+  const usage = { input_tokens: 12, output_tokens: 6 };
+  for (let i = 0; i < 3; i++) {
+    const args = { mode: "verify", query: ["Library hours", "Library events", "Library fees"][i] };
+    vi.mocked(think).mockResolvedValueOnce({
+      text: "", usage, args,
+      call: { type: "function_call", name: "research", call_id: randomUUID(), arguments: JSON.stringify(args) },
+    });
+    vi.mocked(researchForAgent).mockResolvedValueOnce({
+      status: "verified",
+      text: ["Web research · Open until six with free events.",
+        ...urls.slice(2 * i, 2 * i + 2).map(url => url + "?utm_source=openai")].join("\n"),
+    });
+  }
+  const summary = "The library is open until six. Its events are free.";
+  vi.mocked(think).mockResolvedValueOnce({ text: summary, usage, args: {}, call: undefined });
+  const result = await message("Check library hours, events and fees.");
+  expect(result.replies.map(r => r.text)).toEqual([summary]);
+  const follow = await message(followup, result.replies[0].id);
+  expect(follow.replies.map(r => r.text)).toEqual([urls.join("\n")]);
+  expect(researchForAgent).toHaveBeenCalledTimes(3);
+  expect(think).toHaveBeenCalledTimes(4);
+});

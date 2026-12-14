@@ -2,6 +2,7 @@
 // in trace spans. Only aggregate usage and fixed operation names leave this file.
 import { z } from "zod";
 import { initTracing, observe } from "../tracing";
+import { plannerSettings } from "./planner-settings.mjs";
 export type Turn =
   | { role: "assistant" | "user"; content: string }
   | { type: "function_call"; name: string; arguments: string; call_id: string }
@@ -44,30 +45,32 @@ export async function think(
   maxTokens = 900,
 ) {
   if (!process.env.OPENAI_API_KEY) throw Error("No planner");
+  const settings = plannerSettings(maxTokens);
   const r = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     redirect: "error",
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(settings.timeoutMs),
     headers: {
       "content-type": "application/json",
       Authorization: "Bearer " + process.env.OPENAI_API_KEY,
     },
     body: JSON.stringify({
-      model: "gpt-5.4-mini",
+      ...settings.request,
       store: false,
-      reasoning: { effort: "low" },
       instructions,
       input,
       tools,
       tool_choice: forBrowser ? "required" : "auto",
       parallel_tool_calls: false,
-      max_output_tokens: maxTokens,
     }),
   });
   if (!r.ok) throw Error("Planner unavailable");
   const data = response.parse(await r.json());
   const calls = data.output.filter((x) => x.type === "function_call");
-  const message = data.output.find((x) => x.type === "message");
+  // Intermediate progress messages must never be sent as the final answer.
+  const message = data.output.find(
+    (x) => x.type === "message" && x.phase === "final_answer",
+  ) ?? data.output.find((x) => x.type === "message" && x.phase == null);
   if (calls.length > 1) throw Error("Ambiguous plan");
   const call = calls.length
     ? z

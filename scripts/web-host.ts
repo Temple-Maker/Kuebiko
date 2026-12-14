@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { openWeb } from "../lib/autonomy/browser";
 import { resolvePublicUrl } from "../lib/autonomy/urls";
 import { metric } from "../lib/autonomy/model";
+import { plannerSettings } from "../lib/autonomy/planner-settings.mjs";
 import {
   operate,
   type Decision,
@@ -95,11 +96,13 @@ async function waitFor(predicate: () => boolean, ms: number) {
   check();
 }
 async function decide(input: unknown) {
+  const settings = plannerSettings(550, true);
   if (!guest) {
     fs.mkdirSync(scratch, { mode: 0o700 });
     const env: NodeJS.ProcessEnv = { NODE_ENV: "production" };
     for (const k of ["PATH", "HOME", "TMPDIR", "SMOLVM", "OPENAI_API_KEY"])
       env[k] = process.env[k];
+    env.KUEBIKO_PLANNER_MODEL = settings.request.model;
     guest = spawn("bash", ["smol/web.sh", scratch], { env, stdio: "ignore" });
     guest
       .on("error", () => {
@@ -112,7 +115,7 @@ async function decide(input: unknown) {
   }
   save(scratch, "request", input);
   const file = path.join(scratch, "reply");
-  await waitFor(() => fs.existsSync(file), 24_000);
+  await waitFor(() => fs.existsSync(file), settings.timeoutMs + 5000);
   const reply = get<Decision>(scratch, "reply");
   fs.unlinkSync(file);
   if (!reply?.args || !["act", "ask", "read", "stop"].includes(reply.name))

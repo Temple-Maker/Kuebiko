@@ -75,6 +75,7 @@ function start(job: Job) {
     "TMPDIR",
     "SMOLVM",
     "OPENAI_API_KEY",
+    "KUEBIKO_PLANNER_MODEL",
     "TRACEROOT_API_KEY",
     "TRACEROOT_PROJECT_ID",
     "TRACEROOT_ENABLED",

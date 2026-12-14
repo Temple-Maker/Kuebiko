@@ -65,7 +65,7 @@ it.each([
   answer + "\n" + museum + " (source)",
   answer + "\n[" + museum + "](" + park + ")",
   answer + "\n" + museum + "\nMore follows",
-  [answer, museum, park, museum, park, museum].join("\n"),
+  [answer, museum, park, museum, park, museum, park, museum].join("\n"),
 ])("leaves ordinary messages and ambiguous citation lists intact", (text) => {
   expect(photonParts(text, key, app)).toEqual(unchanged(text));
 });

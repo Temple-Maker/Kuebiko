@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { matchesIntakePdf } from "../artifacts/intake-pdf";
+import { answerIntake, intakeReply, type Intake } from "./intake";
 import { config } from "../config";
 import { now, read, update, type DB } from "../store";
 import { pairing } from "../personal/tasks";
@@ -50,7 +52,7 @@ const envelope = z.object({
         participantIds: z.array(id).length(2).optional(),
       }),
       content: z.union([file, group, textPart]),
-      parentMessageId: id.optional(),
+      parentMessageId: id.nullish(),
     }),
   }),
 });
@@ -69,10 +71,10 @@ const metadata = z.object({
 });
 type Part = z.infer<typeof file>;
 
-// Hold only the extracted evidence, never file bytes, follow-up questions
-// or model replies. References to later questions keep the original expiry.
+// Ordinary media retains only extracted evidence. A verified blank form
+// and explicit edits stay in memory with the same fixed expiry.
 const lifetime = 10 * 60_000;
-type Source = { evidence: string; expires: number; remaining: number };
+type Source = { evidence: string; expires: number; remaining: number; intake?: Intake };
 const media = new Map<string, Source>();
 const sourceKey = (owner: string, message: string) =>
   JSON.stringify([config.dataDir, owner, message]);
@@ -92,7 +94,9 @@ function privateSource(db: DB, parent: string, sent: number) {
   if (matches.length !== 1) return;
   const target = matches[0];
   if (
-    target.channel !== "photon" || target.privateKind !== "media" ||
+    target.channel !== "photon" ||
+    (target.privateKind !== "media" &&
+      !(target.privateKind === "artifact" && target.direction === "out")) ||
     target.failed || target.mocked || !(Date.parse(target.at) <= sent)
   ) return;
   const key = target.direction === "in" ? target.id :
@@ -109,6 +113,40 @@ function privateSource(db: DB, parent: string, sent: number) {
     !(Date.parse(who.sentAt) <= sent && Date.parse(row.at) <= Date.parse(target.at))
   ) return;
   return key;
+}
+
+// Route recognizable field answers privately, even after a restart or a
+// bad reply link. Actually using them requires a fresh verified form below.
+export function targetsIntake(text: unknown, parent?: string) {
+  const candidate = typeof text === "string" && intakeReply(text);
+  if (!parent && !candidate) return false;
+  const db = read();
+  if (parent) {
+    const file = db.messages.find(m => m.channel === "photon" &&
+      m.privateKind === "artifact" && m.direction === "out" && m.providerId === parent);
+    // Only a PDF returned from a private upload can be an edit target.
+    if (file?.replyTo && db.messages.some(m => m.id === file.replyTo &&
+      m.direction === "in" && m.privateKind === "media")) return true;
+  }
+  if (!candidate) return false;
+  const owner = pairing(db);
+  if (!owner) return false;
+  const last = db.messages.findLast(m => m.channel === "photon");
+  return db.messages.some(m => {
+    if (m.channel !== "photon" || m.privateKind !== "media" || m.direction !== "in") return false;
+    const source = media.get(sourceKey(owner, m.id));
+    // Keep a field answer private if the most recent attachment session
+    // has disappeared due to restart or timeout.
+    return !!source?.intake || (!source && last?.replyTo === m.id);
+  });
+}
+
+function immediatePrompt(db: DB, sent: number, owner: string) {
+  const last = db.messages.findLast(m => m.channel === "photon");
+  if (!last?.providerId || last.direction !== "out" || last.privateKind !== "media") return;
+  const source = privateSource(db, last.providerId, sent);
+  if (!source || !media.get(sourceKey(owner, source))?.intake) return;
+  return last.providerId;
 }
 
 // Do not fetch a URL from a webhook, file, caption or document. Limit both
@@ -174,6 +212,9 @@ async function extract(item: Part) {
   const bytes = await download(item.attachmentId + "/content", info.sizeBytes);
   if (bytes.length !== info.sizeBytes) return;
   try {
+    if (mime === "application/pdf" && matchesIntakePdf(bytes))
+      return { voice: false, text: "", blank: Uint8Array.from(bytes) };
+    if (process.env.FLORENCE_TEST_WORKER === "1") return;
     const text = await (voice ? transcribeVoice : extractDocument)(bytes, mime);
     if (text) return { voice, text };
   } finally {
@@ -235,7 +276,8 @@ export async function receiveMedia(
   const question = m.content.type === "text" ? m.content.text.trim() : "";
   const parts = m.content.type === "group" ? m.content.parts : [m.content];
   const files = parts.filter((p): p is Part => p.type !== "text");
-  if (!files.length && (!question || !m.parentMessageId)) return;
+  const formAnswer = !files.length && !!question && intakeReply(question);
+  if (!files.length && (!question || (!m.parentMessageId && !formAnswer))) return;
   const dir = config.dataDir;
   const claim = update((db) => {
     const pin = db.photonSpace,
@@ -248,8 +290,8 @@ export async function receiveMedia(
       db.messages.some((row) => row.id === m.id || row.providerId === m.id)
     )
       return;
-    const sourceId = question && m.parentMessageId
-      ? privateSource(db, m.parentMessageId, sent) : undefined;
+    const parent = m.parentMessageId ?? (formAnswer ? immediatePrompt(db, sent, owner) : undefined);
+    const sourceId = question && parent ? privateSource(db, parent, sent) : undefined;
     if (question && !sourceId) return;
     const recent = db.messages.filter(
       (row) =>
@@ -265,7 +307,7 @@ export async function receiveMedia(
       direction: "in",
       privateKind: "media",
       text: "[Private attachment]",
-      ...(sourceId ? { replyTo: m.parentMessageId } : {}),
+      ...(sourceId ? { replyTo: parent } : {}),
       photonOrigin: {
         personId: pin.personId,
         spaceId: pin.spaceId,
@@ -288,10 +330,26 @@ export async function receiveMedia(
     process.env.FAMILY_OFFLINE === "1"
   )
     return reply("Attachment reading is off on this phone.");
+  const fill = async (source: Source, input: string) => {
+    if (!source.intake) return;
+    if (Date.now() >= source.expires || source.remaining <= 0)
+      return reply("Please send the original blank form again to start a new draft.");
+    source.remaining--;
+    remember(claim.owner, m.id, source);
+    const key = sourceKey(claim.owner, m.id);
+    return reply(await answerIntake(source.intake, input, m.id, claim.owner,
+      () => dir === config.dataDir && Date.now() < source.expires && media.get(key) === source));
+  };
   if (claim.sourceId) {
     const source = media.get(sourceKey(claim.owner, claim.sourceId));
     const expired = "I no longer have that attachment in memory. Please send it again with your question.";
     if (!source || nowMs >= source.expires) return reply(expired);
+    if (source.intake) {
+      onAccepted?.(m.id);
+      return fill(source, question);
+    }
+    if (formAnswer && targetsIntake(question) && !source.intake)
+      return reply("Please reply directly to the original blank intake form to fill it in.");
     if (source.remaining <= 0)
       return reply("This attachment has reached its three-question limit. Please send it again to continue.");
     if (/^(?:(?:yes|no|ok|okay|approve|confirm|cancel|go ahead|do it|👍|👎)[.! ]*$|(?:(?:can|could|would|will) you )?(?:please )?(?:remind me|set a reminder|send|submit|book|pay|forward|email|schedule|cancel)\b)/iu.test(question))
@@ -319,6 +377,19 @@ export async function receiveMedia(
   try {
     const evidence = await Promise.all(files.map(extract));
     if (evidence.some((v) => !v)) return reply(unavailable);
+    const blank = evidence.find(v => v?.blank)?.blank;
+    if (blank) {
+      if (!sameOwner()) return;
+      if (process.env.KUEBIKO_ARTIFACTS !== "1")
+        return reply("Returning filled PDFs is turned off. I haven’t filled or submitted this form.");
+      if (files.length !== 1)
+        return reply("Please send the blank intake form by itself so I can fill the right copy.");
+      const input = parts.flatMap(p => p.type === "text" ? [p.text.trim()] : []).join("\n");
+      return fill({
+        intake: { blank }, evidence: "", expires: Math.min(sent, nowMs) + lifetime,
+        remaining: 12,
+      }, input);
+    }
     const caption = parts
       .map((p) => (p.type === "text" ? p.text.trim() : ""))
       .filter(Boolean)

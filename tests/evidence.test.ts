@@ -930,6 +930,158 @@ it("does not loop when the planner repeats a rejected attribution", async () => 
   expect(answer).toContain("couldn’t confirm this");
   expect(plans).toHaveLength(3);
   expect(searches).toHaveLength(1);
+  expect(tools(2)).toContain("weigh_sources");
+});
+
+it.each([
+  "",
+  "schedule news weekday roundup",
+  "my home address",
+  "https://untrusted.test",
+  "login token",
+])(
+  "does not spend the remaining lookup on an empty, reordered or unsafe search — %s",
+  async (query) => {
+    simulate(
+      [
+        radioSearch,
+        incorrect,
+        call("research", {
+          review: "cross_check_1",
+          subject: "Westbrook Public Radio",
+          query,
+          criteria: "weekday news",
+        }),
+      ],
+      [newsletter],
+    );
+    const result = await converse(radioQuestion, web);
+    expect(result).toContain("couldn’t confirm this");
+    expect(searches).toHaveLength(1);
+    expect(tools(2)).toContain("research");
+  },
+);
+
+it("recognizes a shared intermediary across sites and lets the planner select a new primary document", async () => {
+  const second = reply(
+    "A city magazine quotes the same school newsletter for the 6:15 pm roundup.",
+    ["https://magazine.example.com/guide"],
+  );
+  const grid = reply(
+    "The current station grid says the weekday news roundup starts at 6:45 pm.",
+    ["https://station.example.org/grid"],
+  );
+  const answer = "The station’s own program grid says 6:45 pm.";
+  simulate(
+    [
+      radioSearch,
+      stationSearch,
+      call("weigh_sources", {
+        origin: "shared_intermediary",
+        outcome: "corroborated",
+        issuer: "none",
+        decisive: "neither",
+        first: "at 6:15 pm",
+        second: "6:15 pm roundup",
+        answer: "Two independent sources confirm 6:15 pm.",
+      }),
+      call("research", {
+        subject: "Westbrook Public Radio",
+        query: "broadcast programming lineup",
+        criteria: "weekday local news",
+        review: "cross_check_2",
+      }),
+      finish("resolved", "at 6:15 pm", "at 6:45 pm", answer, "result_3"),
+    ],
+    [newsletter, second, grid],
+  );
+  const result = await converse(radioQuestion, web);
+  expect(
+    plans[2].tools.find((t) => t.name === "weigh_sources")!.parameters
+      .properties.origin.enum,
+  ).toContain("shared_intermediary");
+  expect(tools(3)).toEqual(["research"]);
+  expect(plans[3].input).toEqual(plans[2].input);
+  expect(searches).toHaveLength(3);
+  expect(searches[2]).toContain(
+    "Westbrook Public Radio broadcast programming lineup weekday local news",
+  );
+  expect(searches[2]).not.toMatch(/magazine|School District|6:15/i);
+  expect(result).toContain(answer);
+});
+
+it("can use an issuer’s own revision on the same site without a third search", async () => {
+  const latest = "The operator correction sets the last Monday ferry at 7 pm.";
+  const answer = "The revised last departure is 7 pm.";
+  simulate(
+    [
+      governed,
+      compare,
+      single(
+        "result_2",
+        "last Monday ferry at 7 pm",
+        answer,
+        "direct",
+        "sets_terms",
+        "operator correction",
+      ),
+    ],
+    [
+      reply("The earlier operator bulletin lists a Monday ferry at 8 pm.", [
+        operator,
+      ]),
+      reply(latest, [operator + "/correction"]),
+    ],
+  );
+  expect(await converse(request, web)).toContain(answer);
+  expect(searches).toHaveLength(2);
+  expect(tools(2)).toContain("research");
+  expect(tools(2)).toContain("weigh_sources");
+});
+
+it("distinguishes a bare subject mention from authorship after a reprint and combines prior terms into a new document search", async () => {
+  const reprint = reply(
+    "Another guide repeats the school notice about the news.",
+    ["https://schools.westbrook.example.net/archive"],
+  );
+  const grid = reply(
+    "Westbrook Public Radio’s program grid lists the news at 6:45 pm.",
+    ["https://westbrookradio.example.org/schedule"],
+  );
+  simulate(
+    [
+      radioSearch,
+      stationSearch,
+      single(
+        "result_1",
+        "at 6:15 pm",
+        "It starts at 6:15 pm.",
+        "direct",
+        "sets_terms",
+        "Westbrook Public Radio",
+      ),
+      call("research", {
+        review: "cross_check_2",
+        subject: "Westbrook Public Radio",
+        document: "weekday program grid",
+        query: "news roundup",
+        criteria: "",
+      }),
+      finish(
+        "resolved",
+        "at 6:15 pm",
+        "at 6:45 pm",
+        "The station lists 6:45 pm.",
+        "result_3",
+      ),
+    ],
+    [newsletter, reprint, grid],
+  );
+  expect(await converse(radioQuestion, web)).toContain(
+    "The station lists 6:45 pm.",
+  );
+  expect(searches).toHaveLength(3);
+  expect(searches[2]).toContain("weekday program grid news roundup");
 });
 
 it.each([2, 3])(
@@ -993,6 +1145,73 @@ it.each([2, 3])(
     expect(plans).toHaveLength(cap === 2 ? 3 : 5);
     expect(result).not.toContain("Firing appears to be included.");
     expect(result).toContain(cap === 2 ? "couldn’t confirm" : answer);
+    if (cap === 2) {
+      expect(result).not.toContain(claim);
+      expect(result).toContain("https://artsjournal.example.net/roundup");
+      expect(tools(2)).toEqual(["weigh_sources"]);
+    } else {
+      expect(tools(3)).toEqual(["research"]);
+      expect(plans[3].tools[0].parameters.required).toEqual([
+        "review",
+        "subject",
+        "document",
+        "query",
+        "criteria",
+      ]);
+      expect(
+        plans[3].tools[0].parameters.properties.query.description,
+      ).toContain("original document");
+      expect(searches[2]).toContain("Denver pass terms");
+    }
+  },
+);
+
+it.each([
+  { limit: "", quote: "airs at 6:15 pm", time: "6:15 pm", reads: 3 },
+  { limit: " Use at most two searches.", quote: "airs at 6:15 pm", time: "6:15 pm", reads: 2 },
+  { limit: "", quote: "a fabricated excerpt", time: "6:15 pm", reads: 2 },
+  { limit: "", quote: "airs at 6:15 pm", time: "9:30 pm", reads: 2 },
+])(
+  "rechecks a quote from the wrong reprint only when grounded and within budget %#",
+  async ({ limit, quote, time, reads }) => {
+    const reprint = reply(
+      "A second guide repeats the school newsletter saying the news airs at 6:15 pm.",
+      ["https://schools.westbrook.example.net/archive"],
+    );
+    const grid = reply(
+      "The station's current program grid lists the news at 6:45 pm.",
+      ["https://westbrookradio.example.org/schedule"],
+    );
+    const rejected = "The station itself confirms " + time + ".";
+    const corrected = "The station's own grid lists 6:45 pm.";
+    simulate(
+      [
+        radioSearch,
+        stationSearch,
+        single("result_1", quote, rejected, "direct", "sets_terms", "Westbrook Public Radio"),
+        call("research", {
+          review: "cross_check_2",
+          subject: "Westbrook Public Radio",
+          document: "weekday program grid",
+          query: "news roundup",
+          criteria: "",
+        }),
+        finish("resolved", "airs at 6:15 pm", "news at 6:45 pm", corrected, "result_3"),
+      ],
+      [newsletter, reprint, grid],
+    );
+    const result = await converse(radioQuestion + limit, web);
+    expect(result).not.toContain(rejected);
+    expect(searches).toHaveLength(reads);
+    expect(plans).toHaveLength(reads === 3 ? 5 : 3);
+    if (reads === 3) {
+      expect(tools(3)).toEqual(["research"]);
+      expect(plans[3].input).toEqual(plans[2].input);
+      expect(result).toContain(corrected);
+    } else {
+      expect(result).toContain("couldn’t confirm this");
+      expect(result).not.toMatch(/6:15|6:45|9:30/);
+    }
   },
 );
 

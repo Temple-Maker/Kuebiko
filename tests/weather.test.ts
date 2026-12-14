@@ -6,7 +6,9 @@ import { converse } from "@/lib/autonomy/assistant";
 import { think, metric } from "@/lib/autonomy/model";
 import {
   askCity,
+  askDay,
   noForecast,
+  unsolicitedForecast,
   weatherClaim,
   weatherRequest,
 } from "@/lib/autonomy/weather";
@@ -25,6 +27,8 @@ const ctx = { by: "web" };
 const usage = { input_tokens: 10, output_tokens: 5 };
 const note = "I have to bring the umbrella.";
 const question = "Do I need to bring an umbrella in Seattle tomorrow?";
+const rainPlan =
+  "Actually, it’s supposed to rain and I only have $40 total for both of us. What would you recommend?";
 const cite = "https://forecast.weather.gov/Seattle";
 const report = (fact: string, url = cite) => ({
   status: "verified" as const,
@@ -130,8 +134,35 @@ it.each([
   "Where can I buy an umbrella in Seattle?",
   "How can I repair my umbrella?",
   "What's the sales forecast?",
+  rainPlan,
+  "There is rain in the forecast. What should we do?",
+  "Rain is expected tomorrow. Any indoor ideas under $35?",
+  "It's going to snow. Where should we go?",
 ])("does not make a forecast request from %s", (text) => {
   expect(weatherRequest(text, [])).toBeUndefined();
+});
+
+it.each([
+  "Before you recommend an outing, will it rain in Seattle tomorrow?",
+  "Can you check the forecast for our outing?",
+  "Can you check whether it is supposed to rain before recommending indoor activities?",
+  "Will it rain tomorrow, or do we need rainy-day activities?",
+  "Should I bring an umbrella to our outing?",
+])("preserves an explicit forecast request — %s", (text) => {
+  expect(weatherRequest(text, [])).toBe(text);
+});
+
+it("keeps planning research available when rain is a supplied constraint", async () => {
+  use("Seattle indoor activities Saturday", "research");
+  lookup.mockResolvedValueOnce(report("The gallery is open Saturday.", "https://gallery.example.org"));
+  say("Try the indoor gallery.");
+  expect(await converse(rainPlan, ctx)).toContain("gallery");
+  expect(lookup).toHaveBeenCalledExactlyOnceWith("Seattle indoor activities Saturday", "verify");
+  expect(unsolicitedForecast("Seattle weather tomorrow", rainPlan)).toBe(true);
+  expect(unsolicitedForecast("Seattle rainy-day activities tomorrow", rainPlan)).toBe(false);
+  expect(unsolicitedForecast("Seattle rainy-day activities forecast tomorrow", rainPlan)).toBe(true);
+  expect(weatherClaim("My rainy-day pick is the gallery.", rainPlan)).toBe(false);
+  expect(weatherClaim("It'll be a rainy day tomorrow.", rainPlan)).toBe(true);
 });
 
 it("uses the cited forecast itself without rewriting its probability", async () => {
@@ -168,6 +199,50 @@ it("does not use a city from history or a previous forecast as evidence", async 
   use("Seattle");
   expect(await converse("Will it rain tomorrow?", ctx)).toBe(askCity);
   expect(lookup).not.toHaveBeenCalled();
+});
+
+it("keeps a forecast and one-read limit through city and day clarification", async () => {
+  const request = "Will it rain on Friday or Saturday? Only one search.";
+  use("");
+  expect(await converse(request, ctx)).toBe(askCity);
+  exchange(request, askCity);
+  use("Seattle");
+  expect(await converse("Seattle.", ctx)).toBe(askDay);
+  exchange("Seattle.", askDay);
+  expect(lookup).not.toHaveBeenCalled();
+  use("");
+  lookup.mockResolvedValueOnce({ status: "unverified", text: "No citation." });
+  expect(await converse("Tomorrow.", ctx)).toBe(noForecast);
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(
+    "Seattle Tomorrow local weather rain chance include city and day",
+    "verify",
+  );
+});
+
+it("uses the clarified day instead of the ambiguous original dates", async () => {
+  exchange("Will it rain in Seattle on Friday or Saturday?", askDay);
+  use("Seattle");
+  lookup.mockResolvedValueOnce(forecast);
+  expect(await converse("Tomorrow.", ctx)).toBe(forecast.text);
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^Seattle Tomorrow local weather/),
+    "verify",
+  );
+});
+
+it("limits day follow-ups to a pending forecast with a safe city", () => {
+  const chain = (request: string, city: string) => [
+    { role: "user" as const, content: request },
+    { role: "assistant" as const, content: askCity },
+    { role: "user" as const, content: city },
+    { role: "assistant" as const, content: askDay },
+  ];
+  const main = "Will it rain next week?";
+  expect(weatherRequest("Tomorrow.", chain(rainPlan, "Seattle"))).toBeUndefined();
+  expect(weatherRequest("Tomorrow.", chain(main, "123 Main Street"))).toBeUndefined();
+  expect(weatherRequest("Tomorrow.", chain(main, "my school"))).toBeUndefined();
+  expect(weatherRequest("Book tomorrow.", chain(main, "Seattle"))).toBeUndefined();
+  expect(weatherRequest("Tomorrow.", chain(main, "Seattle"))).toBe(main);
 });
 it.each([
   "37.782, -122.42",

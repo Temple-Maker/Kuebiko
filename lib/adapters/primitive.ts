@@ -79,7 +79,13 @@ export async function recordInboundEmail(event: unknown) {
   const result = changeMailbox((box) => {
     if (box.inbox.some((m) => m.id === mail.id && sameInbox(m, dest)))
       return "duplicate";
-    box.inbox.push({ ...mail, ...dest });
+    // Keep the first delivery bound to the fixture, including on a later
+    // resend of identical content. Do not backfill old rows from a replay.
+    box.inbox.push({
+      ...mail,
+      ...dest,
+      ...(fixture && dest.mode === "primitive" ? { providerEmailId: id } : {}),
+    });
     const last = box.last;
     if (
       !fixture &&
@@ -102,6 +108,7 @@ export async function recordInboundEmail(event: unknown) {
 export function inboxLetters(dest: Destination): Mail[] {
   const letters: Mail[] = mailbox()
     .inbox.filter((m) => sameInbox(m, dest))
+    .map(({ id, from, date, subject, body }) => ({ id, from, date, subject, body }))
     .reverse();
   if (dest.mode === "local") {
     // npm run seed already persisted these fixture IDs in the family ledger.

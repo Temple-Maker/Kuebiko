@@ -3,7 +3,7 @@ import { billing } from "./billing";
 import { therapy } from "../accounts";
 // One chore run: Notte session on the user's profile -> LLM tool loop -> verify -> stop session -> learn.
 import { generateText, stepCountIs, hasToolCall } from "ai";
-import { model } from "../llm";
+import { modelOptions } from "../llm";
 import { notte, ensureProfile, startAgentSession, stopSession } from "../notte";
 import {
   initTracing,
@@ -78,7 +78,7 @@ export async function runChore(
         });
         const lessons = lessonsFor(choreId);
         const result = await generateText({
-          model: model(),
+          ...modelOptions(),
           system:
             SYSTEM +
             (lessons.length

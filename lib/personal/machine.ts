@@ -29,6 +29,25 @@ function numbers(list: string) {
   if (values.every((n) => Math.abs(n) <= 10_000_000)) return values;
 }
 
+function matchesInput(values: number[], stats: z.infer<typeof statsResult>) {
+  // Mirror scripts/personal-machine.sh. Integer millionths keep the sum exact
+  // even at the input limits, and the guest rounds only at the final division.
+  const scale = 1_000_000;
+  const sorted = values.map((n) => Math.round(n * scale)).sort((a, b) => a - b);
+  const count = sorted.length;
+  const total = sorted.reduce((a, b) => a + b, 0);
+  const mid = Math.floor(count / 2);
+  const median = count % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return (
+    stats.count === count &&
+    stats.mean === total / (scale * count) &&
+    stats.median === median / scale &&
+    stats.min === sorted[0] / scale &&
+    stats.max === sorted[count - 1] / scale &&
+    stats.sum === total / scale
+  );
+}
+
 // Send a single JSON line over stdin. Neither the command line nor the child
 // environment contains the chat, app credentials or paths to family data.
 function run(values: number[] | null): Promise<string> {
@@ -79,15 +98,9 @@ export async function handleMachineText(
       const { os, arch, node } = checkResult.parse(result);
       return `A fresh smol VM ran ${os} (${arch}) with Node ${node}. Guest networking was off and no host folders were mounted.`;
     }
-    const { count, mean, median, min, max, sum } = statsResult.parse(result);
-    if (
-      count !== values.length ||
-      mean < min ||
-      mean > max ||
-      median < min ||
-      median > max
-    )
-      return failure;
+    const summary = statsResult.parse(result);
+    if (!matchesInput(values, summary)) return failure;
+    const { count, mean, median, min, max, sum } = summary;
     const fmt = display.format;
     return `smol VM · Count ${count} · Mean ${fmt(mean)} · Median ${fmt(median)} · Min ${fmt(min)} · Max ${fmt(max)} · Sum ${fmt(sum)}`;
   } catch {

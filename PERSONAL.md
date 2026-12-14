@@ -25,6 +25,14 @@ Follow-ups default to quiet hours of 9 PM through 9 AM Pacific, at most two a da
 
 ## Documents and media
 
+For the Golden Gate Regional Center ongoing intake form, send the original blank `Ongoing_Intake_Contact_9-25-2.pdf` to Florence in the paired iMessage chat. This requires both `KUEBIKO_MEDIA=1` and `KUEBIKO_ARTIFACTS=1`. Florence recognizes the exact blank by its file hash. Scans, other forms and re-saved copies use ordinary document processing, which can send their contents to a model.
+
+1. Reply to Florence’s prompt with `Use demo family` to get an editable fictional example for Maya and Alex Bell. All 36 user text fields and 10 applicable boxes are populated. Every page is labeled as a demo. These sample details come from a dedicated fictional profile, separate from your records. For your own draft, start with a fresh blank and reply with your own labeled answers, such as `Applicant: First Last` and `Parent: First Last` on separate lines.
+2. Use Reply on the returned PDF and ask `What’s missing?` to see a few unanswered fields. Supply just the changes, for example `County: San Francisco` and `Language: English`. Use separate first and last name labels for compound names. Check the result before using it.
+3. The draft lasts ten minutes from upload, for up to eleven follow-ups. A restart clears it. The PDF stays editable in a compatible reader. The four office fields stay blank. Florence never signs or submits the form.
+
+The recognized template and its linked answers are handled locally. The chat ledger uses placeholders. Photon and Messages carry the answers and the returned PDF and may retain copies. The blank is kept outside the repository. Set `KUEBIKO_INTAKE_PDF` to its path when running the signed phone tests on another machine.
+
 For example, “Can you make a meeting brief? Our club meets Tuesday at 3. Lee will bring supplies. The rain plan is still undecided.” The model selects and organizes numbered statements from your notes. It cannot insert invented prose into a section. A reply about a specific note follows that message. Asking for both notes uses the last two eligible messages. An unknown reference prompts a question. Only recent human notes from the same conversation are eligible. Private media, inbox excerpts and assistant suggestions stay out.
 
 - Set `KUEBIKO_ARTIFACTS=1` with an OpenAI key and local Chrome. The renderer blocks page scripts and network requests, checks the entire layout fits one Letter page and returns a PDF up to 2 MiB. Protected web downloads require the app cookie, expire after 24 hours and retain at most 20 files. Expired files are removed on save or authenticated access. The phone path uploads to Photon once and attaches in the paired conversation. An ambiguous result never triggers an automatic second send. Copies in Messages have their own lifetime.
@@ -42,6 +50,17 @@ For example, “Can you make a meeting brief? Our club meets Tuesday at 3. Lee w
 4. KUEBIKO_WEB_TASKS=1 needs a Notte API key and smolvm. An isolated guest receives the goal, bounded observations, field references and user answers. The host manages the Notte connection, checks each action, substitutes eligible saved details only for configured destinations, claims a single final click, and inspects the next page for a receipt. Set KUEBIKO_SITES to a JSON map of trusted site names to exact public HTTPS URLs. Discovery asks you to review a proposed site first. Use only sites you trust. Same-origin checks and a limited set of controls cannot guarantee the behavior of every site.
 5. Set KUEBIKO_SCHEDULES to a JSON map such as `{"Coach":"example-coach/intro"}` for public availability. A single KUEBIKO_CAL_EVENT object may specify alias, username, slug, numeric eventTypeId, attendeeName, attendeeEmail and free set to true. Do not switch providers on an existing private ledger. Only supported free events can be reserved. A last-second provider change is possible between checking the price and submitting.
 6. See [email setup](EMAIL.md) for Primitive credentials and the signed webhook. KUEBIKO_CONTACTS maps trusted names to addresses. KUEBIKO_DIRECT_EMAIL=1 enables sending to a literal address from a fresh signed paired message. The test inbox is separate. Restart after configuration changes.
+
+## Separate iMessage demo
+
+The owner remains paired. One additional Photon assignment can use a separate fictional household. The tester starts the direct conversation by texting `Hi Florence`. They can ask about the demo family, use their own tasks and reminders, plan an outing, or request a draft. The worker cannot access the owner's account integrations, authorize a payment or book an appointment. The two processes use the same Photon project and can share the same public search allowance.
+
+1. Create a private service directory with mode `0700`. Place a clean copy of the app and dependencies in its `app` subdirectory. Keep a separate `data` directory, private home and temporary directories, and an empty `tester-only` marker next to `app`. Keep all owner data, configuration files and credentials out of that copy.
+2. Seed the empty demo directory once using `FAMILY_OFFLINE=1`, an absolute `DATA_DIR` pointing at that directory, mock messaging and `node --import tsx scripts/seed.ts`. Never copy the owner's database. To enforce one daily search ceiling across processes, share only the `research` directory of dated, empty quota markers.
+3. Configure both processes with the same `FLORENCE_TEST_HANDLE` (tester), `FLORENCE_TEST_LINE` (assigned number), `FLORENCE_TEST_SINCE` (assignment time in milliseconds) and absolute `FLORENCE_TEST_SOCKET` pointing to `phone.sock` alongside `app`.
+4. Start `node --import tsx scripts/tester.ts` in the separate app directory with `FLORENCE_TEST_WORKER=1`, its own paths and a clean environment. Supply only the matching Photon project credentials, `PHOTON_MOCK=0`, `PRIMITIVE_MOCK=1`, the model key and chosen demo features. Omit pairing variables, app token, mailbox and calendar credentials, saved sites and payment access. The worker listens on a local socket with mode `0600`. Start the owner server after the worker is listening.
+
+Both processes validate the webhook signature, message age and assignment. The first accepted tester message pins the separate direct conversation. Replies must stay in that conversation. This isolates app state and routing. For hostile workloads, use separate OS accounts and provider credentials as well.
 
 ## Evidence
 

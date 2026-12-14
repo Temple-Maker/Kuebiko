@@ -3,7 +3,7 @@
 // and writes a few short lessons. The next run of the same chore gets them in its system prompt.
 import { generateText, Output } from "ai";
 import { z } from "zod";
-import { model } from "../llm";
+import { modelOptions } from "../llm";
 import { fetchTrace } from "../tracing";
 import { read, update, now, type Run } from "../store";
 
@@ -27,7 +27,7 @@ export async function learnFromRun(run: Run): Promise<string[]> {
     },
   ).slice(0, 30_000);
   const { output: object } = await generateText({
-    model: model(),
+    ...modelOptions(),
     output: Output.object({
       schema: z.object({ lessons: z.array(z.string()).max(3) }),
     }),
