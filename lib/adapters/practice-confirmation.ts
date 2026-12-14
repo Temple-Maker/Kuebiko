@@ -6,10 +6,11 @@ export const practiceConfirmation =
   "Simulation only. The corrected copy was resubmitted successfully exactly once. SMS stayed unchecked. Nothing was sent to the clinic.";
 
 // No caller can supply a recipient, message body, action, or success flag.
-// Both a live completion and a server catching up use the same verified result.
-export async function notifyPracticeSuccess(): Promise<void> {
+// A server starting without the webhook's transient token can only check
+// the earlier, catch-up-enabled result.
+export async function notifyPracticeSuccess(token?: symbol): Promise<void> {
   try {
-    const ticket = claimPracticeConfirmation();
+    const ticket = claimPracticeConfirmation(token);
     if (!ticket) return;
     const { senderId, spaceId, questionHash } = ticket;
     const { projectId, apiKey } = config.photon;

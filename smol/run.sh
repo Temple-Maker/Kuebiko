@@ -62,7 +62,9 @@ for v in NOTTE_API_URL NOTTE_REQUEST_ORIGIN NOTTE_PAUSED CHROME_MODEL BROWSER_MO
 done
 for h in "${hosts[@]}"; do args+=(--allow-host "$h"); done
 if [ -t 0 ]; then args+=(-it); fi
-"$smol" machine run --image node:24-alpine "${args[@]}" \
+# Reuse a recently resolved base image across ephemeral machines. Never
+# retry the chore on a registry error, since it may already have started.
+"$smol" machine run --image "${KUEBIKO_NODE_IMAGE:-node:24-alpine}" --seed-digest-ttl 86400 "${args[@]}" \
   -e DATA_DIR=/data -e KUEBIKO_SHARED_CLOCK=1 -e NOTTE_SDK_DISABLE_VERSION_CHECK=1 \
   -v "$stage:/src:ro" -v "$shared:/data" \
   -- sh -ec 'mkdir -p /app; cp -R /src/. /app; cd /app

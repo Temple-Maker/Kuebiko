@@ -684,7 +684,9 @@ function renewedPractice(retired?: string[]) {
 const confirmationId = "practice-confirmation-reply";
 const confirmationClaim = "practice-confirmation-claim-2.json";
 const confirmationResult = "practice-confirmation-2.json";
-function confirmationTransport() {
+const thirdParent = "third-practice";
+const thirdConfirmationId = "third-confirmation-reply";
+function confirmationTransport(attempt: 2 | 3 = 2) {
   vi.stubEnv("FAMILY_OFFLINE", "0");
   const requests: unknown[] = [];
   const send = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -694,27 +696,27 @@ function confirmationTransport() {
       method: request.method,
       key: request.headers.get("idempotency-key"),
       body,
-      claimed: fs.existsSync(file(confirmationClaim)),
-      count: stored("practice-result-2.json").count,
+      claimed: fs.existsSync(file(`practice-confirmation-claim-${attempt}.json`)),
+      count: stored(`practice-result-${attempt}.json`).count,
     });
-    return dispatched(confirmationId, body.content);
+    return dispatched(attempt === 3 ? thirdConfirmationId : confirmationId, body.content);
   });
   vi.stubGlobal("fetch", send);
   return { requests, send };
 }
 
-function practiceReceipt() {
+function practiceReceipt(reaction = "new-like", prompt = nextParent, hook = "practice-hook") {
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   return {
-    messageHash: hash("new-like"),
-    questionHash: hash(nextParent),
-    webhookHash: hash("practice-hook"),
+    messageHash: hash(reaction),
+    questionHash: hash(prompt),
+    webhookHash: hash(hook),
     at: Date.now(),
   };
 }
 
-function successfulPractice() {
-  const { gate } = renewedPractice();
+function successfulPractice(retired?: string[]) {
+  const { gate } = renewedPractice(retired);
   const receipt = practiceReceipt();
   fs.writeFileSync(file("practice-claim-2.json"), JSON.stringify({ ...receipt, at: Date.now() - 100 }));
   fs.writeFileSync(file("practice-result-2.json"), JSON.stringify({ ...receipt, count: 1 }));
@@ -942,4 +944,176 @@ it("silently consumes stale, unpaired, typed and withdrawn responses to a renewe
   expect(apply).not.toHaveBeenCalled();
   expect(read().messages).toEqual([]);
   expect(fs.existsSync(file("practice-claim-2.json"))).toBe(false);
+});
+
+async function thirdPractice(afterExpiry = false) {
+  const { requests, send } = confirmationTransport(3);
+  const { POST } = await import("@/app/api/photon/webhook/route");
+  const { notifyPracticeSuccess } = await import("@/lib/adapters/practice-confirmation");
+  const sim = await import("@/lib/autonomy/practice-submit");
+  const run = vi.spyOn(sim, "simulateOnce").mockClear().mockResolvedValue(true);
+  const second = successfulPractice(["retired-prompt"]);
+  const claim = {
+    ...practiceReceipt(),
+    resultHash: createHash("sha256").update(fs.readFileSync(file("practice-result-2.json"))).digest("hex"),
+  };
+  fs.writeFileSync(file(confirmationClaim), JSON.stringify(claim));
+  const confirmed = { ...claim, providerId: confirmationId, at: Date.now() + 100 };
+  fs.writeFileSync(file(confirmationResult), JSON.stringify(confirmed));
+  const start = (afterExpiry ? second.expires : confirmed.at) + 1000;
+  vi.setSystemTime(start + 1000);
+  const gate = { ...second, parent: thirdParent, start, expires: start + 1_200_000 };
+  fs.writeFileSync(file("practice-gate-3.json"), JSON.stringify(gate));
+  const reaction = (patch: Record<string, unknown> = {}) =>
+    event({ id: "third-like", parentMessageId: gate.parent, content: like, ...patch });
+  const deliver = (patch = {}, hook = "third-hook") => POST(signed(reaction(patch), hook));
+  return { gate, confirmed, run, send, requests, reaction, deliver, notifyPracticeSuccess };
+}
+
+it.skipIf(!fs.existsSync(browserPath))(
+  "confirms the third signed reaction from the same request after one offline Chromium attempt",
+  async () => {
+    const { run, send, deliver, notifyPracticeSuccess } = await thirdPractice(true);
+    run.mockRestore();
+    const sim = await import("@/lib/autonomy/practice-submit");
+    const offline = vi.spyOn(sim, "simulateOnce");
+    fs.writeFileSync(
+      file("shape.json"),
+      JSON.stringify({ types: ["text", "email", "tel", "textarea", "checkbox"] }),
+    );
+    await Promise.all([deliver(), deliver(), deliver()]);
+    expect(offline).toHaveBeenCalledExactlyOnceWith("0100");
+    expect(send).toHaveBeenCalledOnce();
+    const result = fs.readFileSync(file("practice-result-3.json"), "utf8");
+    expect(JSON.parse(result).count).toBe(1);
+    expect(stored("practice-confirmation-3.json")).toMatchObject({
+      ...practiceReceipt("third-like", thirdParent, "third-hook"),
+      source: "webhook",
+      resultHash: createHash("sha256").update(result).digest("hex"),
+      providerId: thirdConfirmationId,
+    });
+    await notifyPracticeSuccess();
+    expect(send).toHaveBeenCalledOnce();
+  },
+  30000,
+);
+
+it.each([false, true])("runs a separately signed third practice once (second window expired %s)", async (expired) => {
+  const { run, send, requests, deliver, reaction, notifyPracticeSuccess } = await thirdPractice(expired);
+  const prior = fs.readdirSync(file("")).map((name) =>
+    [name, fs.readFileSync(file(name), "utf8")] as const,
+  );
+  expect(await consumeRehearsal(reaction(), apply)).toBe(true);
+  expect(run).not.toHaveBeenCalled();
+  const responses = await Promise.all([deliver(), deliver()]);
+  expect(responses.map((r) => r.status)).toEqual([200, 200]);
+  expect(send).toHaveBeenCalledOnce();
+  await deliver();
+  await deliver({ id: "third-duplicate" }, "third-duplicate-hook");
+  for (const content of [like, { type: "text", text: "yes" }]) {
+    const id = "confirmation-reply-" + content.type;
+    await deliver({ parentMessageId: thirdConfirmationId, id, content }, "hook-" + id);
+  }
+  await notifyPracticeSuccess();
+  const receipt = practiceReceipt("third-like", thirdParent, "third-hook");
+  expect(run).toHaveBeenCalledExactlyOnceWith("0100");
+  expect(send).toHaveBeenCalledOnce();
+  expect(requests).toMatchObject([{
+    key: "practice-confirmation-" + receipt.questionHash,
+    claimed: true,
+    count: 1,
+  }]);
+  expect(stored("practice-claim-3.json")).toEqual(receipt);
+  expect(stored("practice-result-3.json")).toEqual({ ...receipt, count: 1 });
+  expect(stored("practice-confirmation-claim-3.json")).toMatchObject(receipt);
+  expect(stored("practice-confirmation-3.json")).toMatchObject({
+    ...receipt, providerId: thirdConfirmationId,
+  });
+  for (const [name, raw] of prior) expect(fs.readFileSync(file(name), "utf8")).toBe(raw);
+  expect(read().messages).toEqual([]);
+});
+
+it.each([
+  "missing confirmation", "missing confirmation claim", "failed second result", "changed result",
+  "altered confirmation", "altered confirmation claim", "missing second claim",
+  "original parent", "retired parent", "first prompt", "second prompt", "second confirmation",
+  "same start", "too long", "expired", "stale", "before activation", "wrong target",
+  "wrong correction", "wrong owner", "replayed reaction", "replayed webhook",
+])("rejects an ineligible third practice on %s", async (mode) => {
+  const { gate, confirmed, deliver, run, send } = await thirdPractice();
+  const patch = (name: string, fields: object) =>
+    fs.writeFileSync(file(name), JSON.stringify({ ...stored(name), ...fields }));
+  const bad = "f".repeat(64);
+  if (mode === "missing confirmation") fs.unlinkSync(file(confirmationResult));
+  if (mode === "missing confirmation claim") fs.unlinkSync(file(confirmationClaim));
+  if (mode === "missing second claim") fs.unlinkSync(file("practice-claim-2.json"));
+  if (mode === "failed second result") patch("practice-result-2.json", { count: 0 });
+  if (mode === "changed result") fs.appendFileSync(file("practice-result-2.json"), " ");
+  if (mode === "altered confirmation") patch(confirmationResult, { resultHash: bad });
+  if (mode === "altered confirmation claim") patch(confirmationClaim, { webhookHash: bad });
+  if (mode === "original parent") gate.parent = parent;
+  if (mode === "retired parent") gate.parent = "retired-prompt";
+  if (mode === "first prompt") gate.parent = "test-practice";
+  if (mode === "second prompt") gate.parent = nextParent;
+  if (mode === "second confirmation") gate.parent = confirmationId;
+  if (mode === "same start") {
+    gate.start = confirmed.at;
+    gate.expires = gate.start + 1_200_000;
+  }
+  if (mode === "too long") gate.expires++;
+  if (mode === "expired") vi.setSystemTime(gate.expires);
+  if (mode === "wrong target") gate.targetHash = bad;
+  if (mode === "wrong correction") gate.messageHash = bad;
+  if (mode === "wrong owner") gate.owner = bad;
+  fs.writeFileSync(file("practice-gate-3.json"), JSON.stringify(gate));
+  if (mode === "stale") vi.setSystemTime(gate.start + 400_000);
+  const input = mode === "stale" ? { createdAt: at(-300001), timestamps: undefined }
+    : mode === "before activation" ? { createdAt: at(-1001) }
+    : mode === "replayed reaction" ? { id: "new-like" } : {};
+  expect((await deliver(input, mode === "replayed webhook" ? "practice-hook" : "third-hook")).status).toBe(200);
+  expect(run).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(fs.existsSync(file("practice-claim-3.json"))).toBe(false);
+  expect(read().messages).toEqual([]);
+});
+
+it("requires a new native like on the exact third question", async () => {
+  const { deliver, run, send } = await thirdPractice();
+  for (const patch of [
+    { parentMessageId: nextParent },
+    { parentMessageId: confirmationId },
+    { content: { type: "text", text: "yes" } },
+    { content: { ...like, action: "remove" } },
+    { content: { ...like, reaction: "love" } },
+    { sentBy: { id: "other", kind: "human" } },
+  ]) expect((await deliver(patch)).status).toBe(200);
+  expect(run).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(fs.existsSync(file("practice-claim-3.json"))).toBe(false);
+  expect(read().messages).toEqual([]);
+});
+
+it("does not retry an uncertain third confirmation on redelivery or catch-up", async () => {
+  const { deliver, run, send, notifyPracticeSuccess } = await thirdPractice();
+  send.mockRejectedValue(new DOMException("Delivery unknown", "TimeoutError"));
+  await deliver();
+  await deliver();
+  await notifyPracticeSuccess();
+  expect(run).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledOnce();
+  expect(stored("practice-result-3.json").count).toBe(1);
+  expect(fs.existsSync(file("practice-confirmation-claim-3.json"))).toBe(true);
+  expect(fs.existsSync(file("practice-confirmation-3.json"))).toBe(false);
+});
+
+it("never catches up a third result without a fresh signed invocation", async () => {
+  const { notifyPracticeSuccess, run, send } = await thirdPractice();
+  const receipt = practiceReceipt("third-like", thirdParent, "third-hook");
+  fs.writeFileSync(file("practice-claim-3.json"), JSON.stringify(receipt));
+  fs.writeFileSync(file("practice-result-3.json"), JSON.stringify({ ...receipt, count: 1 }));
+  await Promise.all([notifyPracticeSuccess(), notifyPracticeSuccess(Symbol())]);
+  expect(run).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(fs.existsSync(file("practice-confirmation-claim-3.json"))).toBe(false);
+  expect(fs.existsSync(file("practice-confirmation-3.json"))).toBe(false);
 });

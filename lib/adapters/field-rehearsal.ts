@@ -156,35 +156,71 @@ const questionReceipt = z.strictObject({
   providerId: id,
   at: z.int().positive(),
 });
+const practiceClaim = correctionClaim.extend({ questionHash: receiptHash });
+const practiceSuccess = practiceClaim.extend({ count: z.literal(1) });
+const notificationClaim = practiceClaim.extend({ resultHash: receiptHash });
+const notificationReceipt = notificationClaim.extend({ providerId: id });
+type Attempt = 1 | 2 | 3;
+type Gate = z.infer<typeof rehearsalGate>;
+
+function verifiedResult(
+  gate: Gate,
+  input: string,
+  output: string,
+  previousIds: string[],
+  previousHooks: string[],
+) {
+  const claim = practiceClaim.parse(JSON.parse(input));
+  const result = practiceSuccess.parse(JSON.parse(output));
+  if (
+    claim.questionHash !== sha(gate.parent) ||
+    claim.questionHash !== result.questionHash ||
+    claim.messageHash !== result.messageHash ||
+    claim.webhookHash !== result.webhookHash ||
+    previousHooks.includes(claim.webhookHash) ||
+    previousIds.includes(claim.messageHash) ||
+    !(gate.start < claim.at && claim.at <= result.at &&
+      result.at < gate.expires && result.at <= Date.now())
+  )
+    return;
+  return result;
+}
 
 // Both the signed handler and the notification worker must see the same
 // correction, question, owner and invitation, in that order.
-function practiceContext(dir: string, fresh: boolean) {
+function practiceContext(dir: string, attempt: Attempt) {
   const load = (name: string) =>
     fs.readFileSync(path.join(dir, name + ".json"), "utf8");
   const exists = (name: string) => fs.existsSync(path.join(dir, name + ".json"));
-  const names = ["target", "claim", "outcome", "question", "practice-gate"];
-  if (fresh) names.push("practice-gate-2");
-  const raw = names.map(load);
-  const t = target.parse(JSON.parse(raw[0]));
-  const record = correctionClaim.parse(JSON.parse(raw[1]));
-  const observed = correctionOutcome.parse(JSON.parse(raw[2]));
-  const asked = questionReceipt.parse(JSON.parse(raw[3]));
-  const first = rehearsalGate.parse(JSON.parse(raw[4]));
-  const g = fresh ? rehearsalGate.parse(JSON.parse(raw[5])) : first;
+  const snapshot = new Map<string, string>();
+  const capture = (name: string) => {
+    const raw = load(name);
+    snapshot.set(name, raw);
+    return raw;
+  };
+  const source = capture("target");
+  const t = target.parse(JSON.parse(source));
+  const record = correctionClaim.parse(JSON.parse(capture("claim")));
+  const observed = correctionOutcome.parse(JSON.parse(capture("outcome")));
+  const asked = questionReceipt.parse(JSON.parse(capture("question")));
+  const first = rehearsalGate.parse(JSON.parse(capture("practice-gate")));
+  const gates = [first];
+  for (let n = 2; n <= attempt; n++)
+    gates.push(rehearsalGate.parse(JSON.parse(capture("practice-gate-" + n))));
+  const g = gates[attempt - 1];
   // A fresh invitation can use the verified correction only if the original
   // invitation expired unused. Never extend or rewrite its authorization.
   const unused = () => !exists("practice-claim") && !exists("practice-result");
   if (
-    fresh &&
-    (g.owner !== first.owner ||
-      g.targetHash !== first.targetHash ||
-      g.messageHash !== first.messageHash ||
-      g.parent === first.parent ||
-      g.start <= first.expires ||
-      g.expires <= g.start ||
-      g.expires - g.start > 20 * 60_000 ||
-      !unused())
+    (attempt > 1 && !unused()) ||
+    new Set(gates.map((gate) => gate.parent)).size !== attempt ||
+    gates.slice(1).some((gate) =>
+      gate.owner !== first.owner ||
+      gate.targetHash !== first.targetHash ||
+      gate.messageHash !== first.messageHash ||
+      gate.start <= first.expires ||
+      gate.expires <= gate.start ||
+      gate.expires - gate.start > 20 * 60_000)
   )
     return;
   const binding = {
@@ -197,10 +233,10 @@ function practiceContext(dir: string, fresh: boolean) {
     !t.askAfterCorrection ||
     !t.expectedSuffix ||
     first.owner !== t.owner ||
-    first.targetHash !== sha(raw[0]) ||
+    first.targetHash !== sha(source) ||
     first.parent !== asked.providerId ||
-    [first.parent, g.parent].some(
-      (parent) =>
+    gates.some(
+      ({ parent }) =>
         parent === t.parent ||
         t.retired?.includes(parent) ||
         sha(parent) === g.messageHash,
@@ -219,37 +255,78 @@ function practiceContext(dir: string, fresh: boolean) {
     )
   )
     return;
+  const blockedIds = [
+    g.messageHash, sha(t.parent), ...gates.map((gate) => sha(gate.parent)),
+    ...(t.retired ?? []).map(sha),
+  ];
+  const blockedHooks = [record.webhookHash];
+  // A third invitation is a separate test after the confirmed second one.
+  // Check the entire prior receipt chain without reopening any old window.
+  if (attempt === 3) {
+    const input = capture("practice-claim-2");
+    const output = capture("practice-result-2");
+    const prior = verifiedResult(gates[1], input, output, blockedIds, blockedHooks);
+    if (!prior) return;
+    const ticket = notificationClaim.parse(
+      JSON.parse(capture("practice-confirmation-claim-2")),
+    );
+    const receipt = notificationReceipt.parse(
+      JSON.parse(capture("practice-confirmation-2")),
+    );
+    if (
+      [ticket, receipt].some((entry) =>
+        entry.messageHash !== prior.messageHash ||
+        entry.webhookHash !== prior.webhookHash ||
+        entry.questionHash !== prior.questionHash ||
+        entry.resultHash !== sha(output)) ||
+      !(prior.at <= ticket.at && ticket.at < gates[1].expires &&
+        ticket.at <= receipt.at && receipt.at < g.start) ||
+      blockedIds.includes(sha(receipt.providerId)) ||
+      sha(receipt.providerId) === prior.messageHash
+    )
+      return;
+    blockedIds.push(prior.messageHash, sha(receipt.providerId));
+    blockedHooks.push(prior.webhookHash);
+  }
   const unchanged = () =>
-    (!fresh || unused()) && names.every((name, i) => load(name) === raw[i]);
+    (attempt === 1 || unused()) &&
+    Array.from(snapshot).every(([name, value]) => load(name) === value);
   return {
-    t, first, g, record, binding, load, exists, unchanged,
+    g, binding, load, exists, unchanged, blockedIds, blockedHooks,
     suffix: t.expectedSuffix,
   };
 }
+
+// A one-use, in-memory token binds the third confirmation to this exact
+// signed delivery and result. It cannot be recovered at server startup.
+const inFlight = new Map<
+  symbol,
+  { claim: string; output: string; unchanged: () => boolean }
+>();
 
 async function practiceLike(
   payload: unknown,
   dir: string,
   webhook: string,
-  attempt: "original" | "fresh",
+  attempt: Attempt,
 ) {
   const event = reactionEnvelope.safeParse(payload).data;
   if (!event || !webhook || !fs.existsSync(path.join(dir, "practice-gate.json")))
     return;
-  const fresh = attempt === "fresh";
-  const context = practiceContext(dir, fresh);
+  const context = practiceContext(dir, attempt);
   if (!context) return;
-  const { t, first, g, record, binding, load, exists, unchanged, suffix } = context;
-  const claimName = fresh ? "practice-claim-2" : "practice-claim";
-  const resultName = fresh ? "practice-result-2" : "practice-result";
+  const { g, binding, load, exists, unchanged, blockedIds, blockedHooks, suffix } = context;
+  const tag = attempt === 1 ? "" : "-" + attempt;
+  const claimName = "practice-claim" + tag;
+  const resultName = "practice-result" + tag;
   const { object: m } = event.data;
   if (
-    m.id === t.parent ||
-    m.id === first.parent ||
-    sha(m.id) === g.messageHash ||
-    sha(webhook) === record.webhookHash ||
+    blockedIds.includes(sha(m.id)) ||
+    blockedHooks.includes(sha(webhook)) ||
     exists(claimName) ||
     exists(resultName) ||
+    (attempt > 1 && (exists("practice-confirmation-claim" + tag) ||
+      exists("practice-confirmation" + tag))) ||
     !eligible(binding, event.data)
   )
     return;
@@ -269,56 +346,51 @@ async function practiceLike(
   if (!current()) return;
   const applied = await simulateOnce(suffix);
   if (!current()) return;
-  publish(
-    dir,
-    resultName + ".json",
-    JSON.stringify({
-      ...marker,
-      at: Date.now(),
-      count: applied === true ? 1 : 0,
-    }),
-  );
-  if (fresh && applied === true) {
-    const { notifyPracticeSuccess } = await import("./practice-confirmation");
-    await notifyPracticeSuccess();
+  const output = JSON.stringify({
+    ...marker,
+    at: Date.now(),
+    count: applied === true ? 1 : 0,
+  });
+  publish(dir, resultName + ".json", output);
+  if (attempt === 1 || applied !== true) return;
+  const { notifyPracticeSuccess } = await import("./practice-confirmation");
+  if (attempt === 2) return notifyPracticeSuccess();
+  const token = Symbol();
+  inFlight.set(token, { claim, output, unchanged });
+  try {
+    await notifyPracticeSuccess(token);
+  } finally {
+    inFlight.delete(token);
   }
 }
 
-const practiceClaim = correctionClaim.extend({ questionHash: receiptHash });
-const practiceSuccess = practiceClaim.extend({ count: z.literal(1) });
-const confirmationClaim = "practice-confirmation-claim-2";
-const confirmation = "practice-confirmation-2";
-
-// The timer and webhook race for one durable notification claim. A timeout
-// leaves that claim in place even if no provider receipt was returned.
-export function claimPracticeConfirmation() {
+// Only the second test supports catch-up. A timeout leaves a durable claim
+// in place even if no provider receipt was returned.
+export function claimPracticeConfirmation(token?: symbol) {
+  const active = token === undefined ? undefined : inFlight.get(token);
+  if (token !== undefined && !inFlight.delete(token)) return;
+  const attempt = active ? 3 : 2;
+  const confirmationClaim = "practice-confirmation-claim-" + attempt;
+  const confirmation = "practice-confirmation-" + attempt;
+  const claimName = "practice-claim-" + attempt;
+  const resultName = "practice-result-" + attempt;
   const dir = path.join(config.dataDir, "field-rehearsal");
   if (
-    !fs.existsSync(path.join(dir, "practice-result-2.json")) ||
+    !fs.existsSync(path.join(dir, resultName + ".json")) ||
     fs.existsSync(path.join(dir, confirmationClaim + ".json")) ||
     fs.existsSync(path.join(dir, confirmation + ".json"))
   )
     return;
-  const context = practiceContext(dir, true);
+  const context = practiceContext(dir, attempt);
   if (!context) return;
-  const { g, first, t, record, load, exists, unchanged } = context;
-  const input = load("practice-claim-2");
-  const output = load("practice-result-2");
-  const claim = practiceClaim.parse(JSON.parse(input));
-  const result = practiceSuccess.parse(JSON.parse(output));
-  const now = Date.now();
-  if (
-    claim.questionHash !== sha(g.parent) ||
-    claim.questionHash !== result.questionHash ||
-    claim.messageHash !== result.messageHash ||
-    claim.webhookHash !== result.webhookHash ||
-    claim.webhookHash === record.webhookHash ||
-    [g.messageHash, sha(t.parent), sha(first.parent), claim.questionHash].includes(
-      claim.messageHash,
-    ) ||
-    !(g.start < claim.at && claim.at <= result.at && result.at <= now && now < g.expires)
-  )
+  const { g, load, exists, unchanged, blockedIds, blockedHooks } = context;
+  const input = load(claimName);
+  const output = load(resultName);
+  if (active && (active.claim !== input || active.output !== output || !active.unchanged()))
     return;
+  const result = verifiedResult(g, input, output, blockedIds, blockedHooks);
+  const now = Date.now();
+  if (!result || now >= g.expires) return;
   const db = read();
   const pin = db.photonSpace;
   if (
@@ -329,10 +401,11 @@ export function claimPracticeConfirmation() {
   )
     return;
   const marker = {
-    messageHash: claim.messageHash,
-    webhookHash: claim.webhookHash,
-    questionHash: claim.questionHash,
+    messageHash: result.messageHash,
+    webhookHash: result.webhookHash,
+    questionHash: result.questionHash,
     resultHash: sha(output),
+    ...(active && { source: "webhook" }),
   };
   const ticket = JSON.stringify({ ...marker, at: now });
   publish(dir, confirmationClaim + ".json", ticket);
@@ -340,8 +413,8 @@ export function claimPracticeConfirmation() {
     load(confirmationClaim) === ticket &&
     !exists(confirmation) &&
     unchanged() &&
-    load("practice-claim-2") === input &&
-    load("practice-result-2") === output &&
+    load(claimName) === input &&
+    load(resultName) === output &&
     pairing(read()) === g.owner;
   if (!current() || Date.now() >= g.expires) return;
   return {
@@ -349,7 +422,10 @@ export function claimPracticeConfirmation() {
     spaceId: pin.spaceId,
     questionHash: marker.questionHash,
     save(providerId: string) {
-      if (!id.safeParse(providerId).success || !current()) return;
+      if (
+        !id.safeParse(providerId).success || blockedIds.includes(sha(providerId)) ||
+        sha(providerId) === result.messageHash || !current()
+      ) return;
       publish(
         dir,
         confirmation + ".json",
@@ -374,22 +450,25 @@ export async function consumeRehearsal(
   const file = path.join(dir, "target.json");
   let raw: string;
   try {
-    const receipt = path.join(dir, confirmation + ".json");
-    if (
-      fs.existsSync(receipt) &&
-      JSON.parse(fs.readFileSync(receipt, "utf8"))?.providerId === parent
-    )
-      return true;
-    // Keep even late, duplicate and non-reaction replies to this exact
-    // question out of ordinary chat, including if the old records are gone.
-    const freshGate = path.join(dir, "practice-gate-2.json");
-    if (
-      fs.existsSync(freshGate) &&
-      JSON.parse(fs.readFileSync(freshGate, "utf8"))?.parent === parent
-    ) {
-      if (verifiedWebhookId)
-        await practiceLike(payload, dir, verifiedWebhookId, "fresh");
-      return true;
+    // Old and new test bubbles are never live approvals, even after expiry.
+    for (const n of [2, 3] as const) {
+      const receipt = path.join(dir, "practice-confirmation-" + n + ".json");
+      if (
+        fs.existsSync(receipt) &&
+        JSON.parse(fs.readFileSync(receipt, "utf8"))?.providerId === parent
+      )
+        return true;
+    }
+    for (const n of [3, 2] as const) {
+      const gate = path.join(dir, "practice-gate-" + n + ".json");
+      if (
+        fs.existsSync(gate) &&
+        JSON.parse(fs.readFileSync(gate, "utf8"))?.parent === parent
+      ) {
+        if (verifiedWebhookId)
+          await practiceLike(payload, dir, verifiedWebhookId, n);
+        return true;
+      }
     }
   } catch {
     return true;
@@ -410,7 +489,7 @@ export async function consumeRehearsal(
       JSON.parse(fs.readFileSync(questionPath, "utf8")).providerId === parent
     ) {
       if (verifiedWebhookId)
-        await practiceLike(payload, dir, verifiedWebhookId, "original");
+        await practiceLike(payload, dir, verifiedWebhookId, 1);
       return true;
     }
     if (Array.isArray(stored?.retired) && stored.retired.includes(parent))
