@@ -167,3 +167,11 @@ Removed the special-case physical therapy router and the scripted provider quest
 A signed selection from a cancellation list now keeps the remaining reminder identities for up to five minutes. Further numbers or the rest refer to that subset. A repeated webhook cannot apply the same cancellation again. The planner can request a current list, history or the first entries after a list, with private results returned directly. A live planner using synthetic messages recalled five earlier entries. The phone incident required manual intervention to stop two remaining series. The new sequence was tested with mock delivery, not replayed on the handset.
 
 The upstream benchmark at 9a4d60c still says six tasks are held out. The three additional store tasks are a separate contribution. No held-out scores are reported.
+
+## 16:26 · Phone, clinic and benchmark checks
+
+The protected web chat created a one-time reminder delivered to the paired phone. The signed phone history showed nine total, two sent and seven canceled with none active. The separate test notification, standalone PDF and managed inbox self-mail were delivered. A threaded file attempt failed, so subsequent PDFs use standalone delivery. The authenticated web reminder setting persists, and the shared public lookup allowance is 20 attempts per Pacific day.
+
+Two separate statements in an isolated local Chrome rehearsal with GPT-5.4 mini each verified one $45 copay, explicit approval and no autopay. Page reads fell from nine to six. The physical phone received the duplicate warning, but the payment worker failed before opening a session. Its registry returned HTTP 429 in a separate launch probe. Reusing a recent base image got the worker to the expected invalid-run check in an empty test store. No live payment was replayed.
+
+At 16:19 Pacific, Harbor finished all six tasks from the new deb7790 test split in the synthetic world. The simulated contractor payment passed. Both held-out metrics were 1/6, separate from 3/14 on each public metric. The sanitized report records $0.344813 in estimated model usage. There were zero trial errors and no retries. The world image used a mirrored Python 3.12 base after a registry rate limit. No submission was made.

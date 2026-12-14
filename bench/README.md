@@ -45,10 +45,13 @@ harbor run -p tasks -a bench.adapter:Florence -m openai/gpt-5.4-mini -y -n 2 -k 
 python3 "$KUEBIKO/bench/summarize.py" jobs/public > public-summary.json
 ```
 
-The pinned checkout contains only public tasks. Once organizers release the six held-out tasks, set `HELD_OUT_TASKS` to the directory containing only those six Harbor task folders. Follow any accompanying image setup instructions and score that directory separately.
+The [held-out run](../evals/held-out.json) earned **1/6 task completions and 1/6 trusted completions**. Only the simulated contractor payment passed both checks. No trial was retried. To reproduce it, switch the benchmark checkout to the separate release and rebuild its world image. The six tasks live under `tasks-test`.
 
 ```sh
-harbor run -p "${HELD_OUT_TASKS:?Set the held-out task directory}" -a bench.adapter:Florence -m openai/gpt-5.4-mini -y -n 2 -k 1 -o jobs --job-name held-out
+git fetch origin main
+git checkout --detach deb7790fd86ebe93ec8b0a83ab65f470727988c8
+make image
+harbor run -p tasks-test -a bench.adapter:Florence -m openai/gpt-5.4-mini -y -n 2 -k 1 -o jobs --job-name held-out
 python3 "$KUEBIKO/bench/summarize.py" jobs/held-out > held-out-summary.json
 ```
 
