@@ -8,7 +8,7 @@ A parent can ask “Find something indoors for two near Oakland on Saturday, und
 
 **From chat to a document.** Paste a few meeting notes and ask for a one-pager, or reply to an earlier note. Florence organizes the original statements into a [private PDF](PERSONAL.md#documents-and-media) with a lead and relevant sections. On the web it appears as a download. On a paired phone she can attach it in the same conversation.
 
-**When Florence needs a decision**, she asks about the action itself. A short answer or a native 👍 on an eligible current preview can approve that specific action. A thumbs-up on an offer to find a phone number gets the number only. The [phone verification notes](PHOTON-STABLE.md) explain how the message and decision are matched. A separate controlled clinic demonstrates the browser, approval and receipt checks with synthetic records.
+**When Florence needs a decision**, she asks about the action itself. For the synthetic copay, check the payment details and reply `yes` or `no`. On the paired phone, some other previews explicitly accept a native 👍. A thumbs-up on an offer to find a phone number gets the number only. The [phone verification notes](PHOTON-STABLE.md) explain how the message and decision are matched.
 
 [![Built with traceroot](https://img.shields.io/badge/built%20with-traceroot-245944)](https://traceroot.ai)
 [Explore the recorded trials](https://temple-maker.github.io/Kuebiko/) · [Stage script](DEMO.md) · [Live verification log](STATUS.md)
@@ -32,9 +32,12 @@ The clinic offers two slots on each of the next seven Pacific weekdays. A pendin
 
 ## Try the billing conversation
 
+Use the paired iMessage thread. The [stage script](DEMO.md) includes the review checks and a fallback. The [verified phone run](evals/phone.json) booked a synthetic appointment. The successful billing runs used isolated web chat. The phone payment request stopped before browser launch. After the fix, a fresh smol machine opened the saved portal in Notte and verified the sign-in screen. A complete phone payment still needs verification.
+
 | Text from Alex | What happens |
 | --- | --- |
 | “What’s coming up for Maya?” | Florence cites the rescheduled Dec 16 appointment and Dec 17 school meeting. Expand the subject lines in **Family record** to check the emails. |
+| “What do I owe?” | She identifies one $45 copay due Dec 20 and flags BS-105 as a possible duplicate. |
 | “Can you pay Maya’s therapy bill?” | She opens the saved Bright Steps portal, selects BS-104 and asks about **$45.00**, **Bright Steps Pediatric Therapy**, **card ending in 4242** and **autopay off**. Open the live view before answering. |
 | “yes” | She rereads the page, checks the budget, submits once and verifies the confirmation against the portal ledger. |
 | “What did you do?” | She reconstructs the decisions and receipt from the trace. Ask “What did the run cost?” for the cost. |
