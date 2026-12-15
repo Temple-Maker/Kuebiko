@@ -157,6 +157,10 @@ Open [localhost:3000](http://localhost:3000) and use the texts above. Without ke
 
 The OpenAI runtime defaults to `gpt-6.3-astra`. Check both `LLM_MODEL` for the family record and clinic agent and `KUEBIKO_PLANNER_MODEL` for chat, personal tools, documents and public research. An existing environment setting overrides the default. To use the lower-cost model, set both to `gpt-5.4-mini`. The published benchmarks retain their original model and results. See [personal tools](PERSONAL.md) for the separate iMessage demo account and editable intake example.
 
+### Host the two phone profiles
+
+The [smol cloud runbook](ops/README.md) covers the private iMessage host, including service health, account isolation, and recovery after a stop. Its public gateway accepts signed provider webhooks and exposes a minimal health check. The dashboard and simulated clinic in this repository are for the local setup.
+
 ### Connect the hackathon services
 
 1. Set a strong random `APP_TOKEN` **before** exposing the app. Use a private HTTPS tunnel pointing to the running app, set `APP_URL` to that origin and rerun `npm run seed` to update the saved portal. Restart after environment changes. The Mac shortcut `bash 'Open Kuebiko.command'` opens the authenticated web app. Never publish the token link.
@@ -169,6 +173,7 @@ The OpenAI runtime defaults to `gpt-6.3-astra`. Check both `LLM_MODEL` for the f
 
 ```sh
 npm test
+npm run test:phone-host
 npm run typecheck
 npm run build
 npm run smoke:chat

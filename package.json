@@ -13,6 +13,7 @@
     "chore": "tsx --env-file-if-exists=.env scripts/chore.ts",
     "doctor": "tsx --env-file-if-exists=.env scripts/doctor.ts",
     "test": "vitest run",
+    "test:phone-host": "node --test ops/*.test.mjs",
     "test:live": "tsx --env-file-if-exists=.env scripts/e2e-notte.ts",
     "typecheck": "tsc --noEmit",
     "connect": "tsx --env-file-if-exists=.env scripts/connect.ts",
