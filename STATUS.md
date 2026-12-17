@@ -213,3 +213,11 @@ All 4,166 private application tests passed across 116 suites in a single-worker 
 The VM had stopped for idleness despite a zero timeout. With a detached health job running, smol reported the same last activity time for over 31 minutes, past the previous idle deadline. It recorded no stop. Both workers were healthy afterward and the monitor was running. Both providers' endpoints matched the cloud host. The gateway rejected unsigned requests and the app rejected signed, deliberately malformed input before processing an event. Owner-only Gmail and Calendar metadata reads succeeded.
 
 The phone host excludes the dashboard, nested browser jobs and Mac-specific image conversion. No handset had sent a new message after the move at the last check. Next, match a fresh signed inbound and delivered reply for each profile. A full VM stop requires checking the detached job again. See the [operator guide](ops/README.md) for recovery and health checks.
+
+## 17 December 2026, 13:18 Pacific · Shared-line welcome
+
+Enabled a first-text introduction and a standalone, branded vCard on the cloud webhook. The card uses the agent number assigned to that conversation. Existing users can request a fresh card. The welcome grants no household access, and existing chats received no automatic message during deployment.
+
+All 4,231 private application tests passed across 118 suites. A cloud build with synthetic credentials and simulated Photon delivery handled three concurrent requests and three more after a restart with just one introduction and one card. Apple Contacts parsed a generated card. Photon accepted a fictional card upload, and read-only checks confirmed both assignments and healthy listeners. The detached monitor was restored. A previous recovery export failed because the VM had already restarted. The previous build is retained for rollback.
+
+Next, verify actual file delivery and saving on a phone. No live message was sent for this test.

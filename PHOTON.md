@@ -30,6 +30,16 @@ Florence uses [Beta 2.0](https://photon.codes/docs/beta/get-started/introduction
 
 Photon recommends [Stable 1.0 (Spectrum)](https://photon.codes/docs/spectrum-ts/introduction) for production. It covers iMessage, Telegram, WhatsApp Business, terminal and SIP calls. Photon lists [tapbacks, polls and effects](https://photon.codes/docs/spectrum-ts/providers/imessage/messaging-features) as Stable-only iMessage features.
 
+## First text on a shared line
+
+Set `KUEBIKO_WELCOME=1` on the signed webhook server to enable Florence's introduction. The project needs read access to [iMessage assignments](https://photon.codes/docs/beta/get-started/imessage) and permission to upload attachments and send messages. On a qualifying first text, Florence introduces herself and sends `Florence.vcf` as a standalone attachment. Tap the file in Messages to save the name, flower photo and assigned agent number. [Native profile sharing](https://photon.codes/docs/beta/messaging/imessage) requires a dedicated line.
+
+Florence matches the signed direct conversation, both handles and the incoming receipt time against the active assignment's first opt-in. A new assignment can receive the welcome without gaining access to a paired household. A paired person's first task continues normally. Replies in threads, media, reactions, stale events and opt-out commands do not trigger an introduction.
+
+Existing users can text **Send me your contact card** as a new message. Each fresh request gets its own card without another introduction. If Photon explicitly rejects the file, Florence explains how to save the number. An uncertain send is never retried automatically.
+
+Keep `DATA_DIR/phone-welcome` with the live ledger across releases. It stores hashed claims and delivery outcomes separately from conversation history. Provider acceptance alone does not confirm delivery to the phone.
+
 ## When Messages shows Read
 
 Florence requests a [read receipt](https://photon.codes/docs/beta/messaging/imessage) as soon as she accepts a fresh signed text, shared pin, voice note or document from the paired conversation. This signals that she received it. Any approval, submission or confirmation has its own evidence.

@@ -1,4 +1,5 @@
 import { forwardTester } from "@/lib/adapters/tester-route";
+import { welcomeContact } from "@/lib/adapters/photon-welcome";
 import { consumeRehearsal } from "@/lib/adapters/field-rehearsal";
 import { handleReaction } from "@/lib/adapters/reaction-handler";
 // Photon inbound: "pay the electric bill", "yes 3fa9c1", "status".
@@ -32,6 +33,8 @@ export async function POST(req: Request) {
   }
   if (!payload || typeof payload !== "object")
     return new Response("invalid event", { status: 400 });
+  if (await welcomeContact(payload, req.headers.get("webhook-id")))
+    return Response.json({ ok: true });
   const tester = await forwardTester(payload, raw, req.headers);
   if (tester) return tester;
   // The optional, one-use rehearsal never records the correction as chat.

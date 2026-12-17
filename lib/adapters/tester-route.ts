@@ -30,6 +30,26 @@ const received = z.object({
 
 export type Tester = { handle: string; line: string; since: number };
 
+// Only call after verifying the original signed body. This checks the
+// envelope and participants, not permission to access a household.
+export function directImessage(event: unknown, projectId: string, now: number) {
+  const data = received.safeParse(event).data?.data;
+  if (!data || data.projectId !== projectId) return;
+  const m = data.object,
+    { sentBy: person, receivedBy: agent, space } = m;
+  const at = Date.parse(m.createdAt);
+  if (
+    !(now - 300_000 <= at && at <= now + 30_000) ||
+    ![m, person, agent, space].every((x) => x.projectId === projectId) ||
+    person.handle === agent.handle ||
+    person.id === agent.id ||
+    !space.participantIds.includes(person.id) ||
+    !space.participantIds.includes(agent.id)
+  )
+    return;
+  return m;
+}
+
 // Run after signature validation in BOTH processes. A new tester is bound
 // to the two handles in one assignment, not just any user of a shared line.
 export function testerTarget(
@@ -38,28 +58,23 @@ export function testerTarget(
   tester: Tester,
   now: number,
 ) {
-  const data = received.safeParse(event).data?.data;
+  const m = directImessage(event, projectId, now);
   if (
-    !data ||
-    data.projectId !== projectId ||
-    !(tester.since > 0 && tester.since <= now)
+    !m ||
+    !(
+      tester.since > 0 &&
+      tester.since <= now &&
+      tester.since <= Date.parse(m.createdAt)
+    ) ||
+    m.sentBy.handle !== tester.handle ||
+    m.receivedBy.handle !== tester.line
   )
     return;
-  const m = data.object,
-    { sentBy: person, receivedBy: agent, space } = m;
-  const at = Date.parse(m.createdAt);
-  if (
-    !(at >= tester.since && now - 300_000 <= at && at <= now + 30_000) ||
-    ![m, person, agent, space].every((x) => x.projectId === projectId) ||
-    person.handle !== tester.handle ||
-    agent.handle !== tester.line ||
-    person.handle === agent.handle ||
-    person.id === agent.id ||
-    !space.participantIds.includes(person.id) ||
-    !space.participantIds.includes(agent.id)
-  )
-    return;
-  return { personId: person.id, senderId: agent.id, spaceId: space.id };
+  return {
+    personId: m.sentBy.id,
+    senderId: m.receivedBy.id,
+    spaceId: m.space.id,
+  };
 }
 
 export function configuredTester() {
